@@ -1,0 +1,19 @@
+# The VIC-20 against MAME 0.288's vic20 (NTSC), for tools/mame-compare:
+# what test/vic20/model.c writes each frame, in the same order.
+system vic20
+magic VCFR
+fps 60
+screen :screen
+range "ram0" :ue10 program 0x0000 0x03ff
+range "ram4" :ue10 program 0x1000 0x1fff
+range "color" :ue10 program 0x9400 0x97ff
+regs "cpu" :ue10 PC:2 A:1 X:1 Y:1 P:1 SP:2
+item "vicreg" :ub7 m_reg 0 15
+item "lastline" :ub7 m_lastline 0 0 4
+item "lastdata" :ub7 m_last_data 0 0
+item "via1ifr" :uab3 m_ifr 0 0
+item "via1ier" :uab3 m_ier 0 0
+item "via2ifr" :uab1 m_ifr 0 0
+item "via2ier" :uab1 m_ier 0 0
+input JOY :joy1:joy:JOY 01 02 04 08 20
+tap VIC :ue10 program 0x9000 0x900f

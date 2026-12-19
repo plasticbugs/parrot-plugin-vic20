@@ -1,367 +1,381 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Copyright (c) 2026 Parrot Cart
+// Copyright (c) 2026 Parrot Cart contributors
 //
 // VIC-20: Commodore VIC-20 cartridges and programs on the ColecoVision.
 //
-// Made by tools/new-plugin.py, with USB game pads, a USB keyboard and the file
-// the menu opens it with (.zip .a0 .b0 .20 .40 .60 .70 .prg). It builds and
-// runs as it is, with each feature on the TV, working. YOUR CODE marks where
-// yours goes; take out what you don't want to show. docs/features.md has the
-// features, sdk/firmware/revc/sdk/README.md the SDK.
+// The VIC-20 (vic20.c: its 6502, two 6522s and the 6560 VIC, from MAME
+// 0.288's vic20 driver) runs one of its frames for each TV frame. Its
+// picture goes to the console through lib/nescv (vicview.c picks the part
+// the TV shows), its sound to the console's SN76489 (vicsound.c). The
+// controller is its joystick, the keypad its most needed keys, a USB
+// keyboard its keyboard.
 //
-// How a plugin runs. The cart has two cores:
+// The BIOS (BASIC, the NTSC KERNAL and the characters) comes from the
+// card's /BIOS folder, or the plugin's /VIC-20, found by size and CRC-32:
+// loose ROMs, MAME's vic20.zip or No-Intro's BIOS zip.
 //
-//   core 1  is the cartridge: it answers every read the console makes,
-//           from a small Z80 program (the SDK's frame kernel) that runs one
-//           list of video and sound writes every TV frame and reports the
-//           controller. cvf_start() starts it; you never touch it again.
-//   core 0  is this file: one loop that never waits for long.
-#include <stdarg.h>
+// The note, left for the menu when RESET goes back: pictures a second, the
+// lists the console ran again (late), the slowest frame's work lately, and
+// the bus loop's refused addresses, as the arcade plugins have it.
 #include <stdio.h>
 #include <string.h>
 
 #include "pico/stdlib.h"
 
-#include "cvdiag.h"             // a crash becomes a note on the menu's bottom line
-#include "cvframes.h"           // the console: cvf_*
-#include "font8.h"              // the menu's 8x8 font, ASCII 32-95
-#include "gbkernel.h"           // made by the build: the frame kernel
-#include "handoff.h"            // made by the build: the ROM that parks the console between firmwares
-#include "cvinput.h"            // player 1: the console's controller and USB pad 1
-#include "cvusb.h"              // the USB port: pads and keyboard
-#include "cvsd.h"               // the card: cvsd_*, and fsro.h's files and folders
+#include "arcade/arcroms.h"
+#include "arcade/arcrun.h"      // arc_late
+#include "cvdiag.h"
+#include "cvframes.h"
+#include "cvinput.h"
+#include "cvsd.h"
+#include "cvusb.h"
+#include "font8.h"
+#include "gbkernel.h"
+#include "handoff.h"
+#include "nescv/nescv.h"
+#include "vic20.h"
+#include "vicload.h"
+#include "vicpic.h"
+#include "vicsound.h"
 
-#define NAME "VIC-20"
-#define BY   "Parrot Cart"
-
-// ---- the screen: 24 rows of 28 characters -------------------------------------------------
-// Each thing shown has its row. say() fills a row; picture() shows the rows.
-// The font has capitals, digits and ! # & ' ( ) * + , - . / : ? _ (the rest
-// show as ?).
-enum {
-    ROW_TITLE = 1, ROW_BY = 2, ROW_STICK = 4, ROW_KEYPAD = 5, ROW_USB = 7, ROW_PAD = 9,
-    ROW_KEY = 16, ROW_TYPED = 17, ROW_FILE = 19, ROW_FILE_SIZE = 20, ROW_RESET = 22,
-};
-#define ROWS 24
-#define COLS 28                 // (the TV cuts the edges: 2 characters each side are left off)
-static char text[ROWS][COLS + 1];
-// (this picture is in one color; these are the console's numbers for them)
-enum { C_BLACK = 1, C_LGREEN = 3, C_LRED = 9, C_LYELLOW = 11, C_GRAY = 14, C_WHITE = 15 };
-
-static void __attribute__((format(printf, 3, 4))) say(int row, uint8_t color, const char *fmt, ...) {
-    char s[64];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(s, sizeof s, fmt, ap);
-    va_end(ap);
-    int i = 0;
-    for (; i < COLS && s[i]; i++) text[row][i] = s[i] >= 'a' && s[i] <= 'z' ? (char)(s[i] - 32) : s[i];   // the font is upper case
-    text[row][i] = 0;
-    (void)color;
-}
-
-static void leave_note(const char *s) {
-    cvf_note(s);                // the menu's bottom line when RESET takes the console back (32 characters at most)
-}
-
-// ---- player 1 ---------------------------------------------------------------------------
+static nescv_t enc;
+static uint8_t list[NESCV_LIST_MAX];
+static uint8_t band[256 * 8];
 static cvin_t in;
-static unsigned presses;
+static vicpic_t pic;
+static vicsound_t snd;
+static vicload_t load;
+static fs_t fs;
+static fs_file_t file;
+static arc_late_t late;
 
-static void player_step(void) {
-    cvin_update(&in);
-    const uint8_t pressed = cvin_pressed(&in);
-    const int key = cvin_key(&in);
-    // YOUR CODE: player 1. in.held (CVIN_UP, CVIN_FIRE_L ...) and in.key
-    // (0-9, CVIN_STAR, CVIN_HASH, -1) are what is down now; pressed and key
-    // what went down since the last step.
-    if (pressed || key >= 0) {
-        presses++;
-        static char note[33];
-        snprintf(note, sizeof note, "VIC-20: %u presses", presses);
-        leave_note(note);
-    }
-    const uint8_t h = in.held;
-    say(ROW_STICK, C_WHITE, "STICK %s%s%s%s FIRE %s%s", h & CVIN_UP ? "UP " : "", h & CVIN_DOWN ? "DOWN " : "",
-        h & CVIN_LEFT ? "LEFT " : "", h & CVIN_RIGHT ? "RIGHT " : "", h & CVIN_FIRE_L ? "L " : "", h & CVIN_FIRE_R ? "R" : "");
-    const char k = in.key < 0 ? '-' : in.key == CVIN_STAR ? '*' : in.key == CVIN_HASH ? '#' : (char)('0' + in.key);
-    say(ROW_KEYPAD, C_WHITE, "KEYPAD %c  PRESSES %u", k, presses);
-}
+// A list's time for the picture's bands, from the frame's start: past it
+// no new band starts (vicpic.h), so the list is in before the next frame
+// with the encoder's start of the picture and the loop's own work.
+#define PICTURE_US 12000
+static uint32_t clock_us(void) { return time_us_32(); }
 
-// ---- the USB port -----------------------------------------------------------------------
-static void usb_step(void) {
-    const cvusb_mode_t mode = cvusb_mode();
-    say(ROW_USB, mode == CVUSB_HOST || mode == CVUSB_DEVICE ? C_WHITE : C_LYELLOW, "USB %s", cvusb_mode_name(mode));
-}
+static void tick(void) { cvf_task(time_us_32()); }
 
-// ---- USB game pads ----------------------------------------------------------------------
-// Buttons by where they are: S the bottom face button (B on a Nintendo pad),
-// E the right one, W the left, N the top.
-static const char *const BUTTON[GP_BUTTONS] = {"UP", "DN", "LT", "RT", "S", "E", "W", "N", "L", "R",
-                                               "ZL", "ZR", "-", "+", "HOME", "CAP", "L3", "R3"};
+// ---- a page of text, for when the VIC-20 can't start ----------------------------------
+static char page[24][33];
 
-static void pads_step(void) {
-    for (int n = 0; n < CVUSB_PAD_MAX; n++) {
-        const int row = ROW_PAD + 3 * n;
-        const char *kind = cvusb_pad_kind(n);
-        gamepad_t p;
-        if (!cvusb_pad(n, &p)) {
-            say(row, C_GRAY, "PAD %d %s", n + 1, kind ? "STARTING" : "-");
-            say(row + 1, C_GRAY, "%s", "");
-            say(row + 2, C_GRAY, "%s", "");
-            continue;
+static void text_band(int r, uint8_t fg, uint8_t bg) {
+    for (int y = 0; y < 8; y++)
+        for (int c = 0; c < 32; c++) {
+            int ch = (unsigned char)page[r][c];
+            if (ch >= 'a' && ch <= 'z') ch -= 32;
+            const uint8_t bits = ch >= 32 && ch < 96 ? font8[ch - 32][y] : 0;
+            for (int x = 0; x < 8; x++) band[y * 256 + c * 8 + x] = bits >> (7 - x) & 1 ? fg : bg;
         }
-        // YOUR CODE: pad n. p.buttons: the GP_* held (gamepad.h); p.lx, p.ly,
-        // p.rx, p.ry: the sticks, -2048..2047, y up. Pad 1 is player 1 too.
-        char b[64] = "";
-        size_t at = 0;
-        for (int i = 0; i < GP_BUTTONS; i++)
-            if (p.buttons & 1u << i) at += (size_t)snprintf(b + at, sizeof b - at, "%s ", BUTTON[i]);
-        say(row, C_WHITE, "PAD %d %s", n + 1, kind ? kind : "");
-        say(row + 1, C_WHITE, "  %s", at ? b : "-");
-        say(row + 2, C_WHITE, "  L%+5d%+5d R%+5d%+5d", p.lx, p.ly, p.rx, p.ry);
+}
+
+// Shows the page's lines (NULL ends them) and the note, and waits for RESET
+static void __attribute__((noreturn)) stop(const char *note, const char *const *lines) {
+    cvf_note(note);
+    memset(page, 0, sizeof page);
+    for (int i = 0; lines[i] && i < 18; i++) snprintf(page[3 + i], sizeof page[0], "%s", lines[i]);
+    snprintf(page[22], sizeof page[0], "RESET: BACK TO THE MENU");
+    static const uint8_t quiet[] = {0x9f, 0xbf, 0xdf, 0xff};
+    bool shown = false, pending = false;
+    size_t len = 0;
+    uint32_t seen = cvf_frames();
+    for (;;) {
+        cvf_task(time_us_32());
+        if (pending && cvf_publish(list, len)) pending = false;
+        if (pending || cvf_frames() == seen) continue;
+        seen = cvf_frames();
+        if (!shown && nescv_wants_picture(&enc)) {
+            for (int r = 0; r < 24; r++) {
+                text_band(r, 15, 4);
+                nescv_band(&enc, r, band, 256, NULL);
+            }
+            nescv_band_done(&enc, 1, 4);
+            shown = true;
+        }
+        len = nescv_tv_frame(&enc, quiet, sizeof quiet, list);
+        pending = true;
     }
 }
 
-// ---- the keyboard -----------------------------------------------------------------------
-#define TYPED (COLS - 6)
-static char typed[TYPED + 1];
-static bool any_key;
-
-// Each key as it goes down and up: k->usage is its USB code (0x04 is A,
-// 0x28 Enter: HID's usage table), k->ascii its character on a US keyboard
-// (0 for none, as the arrows), k->mods the modifiers held (CVKEY_SHIFT,
-// CVKEY_CTRL, CVKEY_ALT, CVKEY_GUI).
-static void key_in(const cvkey_t *k) {
-    any_key = true;
-    say(ROW_KEY, C_WHITE, "KEY %02X %c %s %s%s%s%s", k->usage, k->ascii > 32 && k->ascii < 127 ? k->ascii : ' ',
-        k->down ? "DOWN" : "UP", k->mods & CVKEY_SHIFT ? "SHIFT " : "", k->mods & CVKEY_CTRL ? "CTRL " : "",
-        k->mods & CVKEY_ALT ? "ALT " : "", k->mods & CVKEY_GUI ? "GUI" : "");
-    // YOUR CODE: a key
-    if (!k->down) return;
-    size_t n = strlen(typed);
-    if (k->ascii == '\b') {
-        if (n) typed[n - 1] = 0;
-    } else if (k->ascii == '\r') {
-        typed[0] = 0;
-    } else if (k->ascii >= 32 && k->ascii < 127) {
-        if (n == TYPED) memmove(typed, typed + 1, n--);     // the oldest goes
-        typed[n] = k->ascii;
-        typed[n + 1] = 0;
-    }
-    say(ROW_TYPED, C_LGREEN, "TYPED %s", typed);
-}
-
-static void keyboard_step(void) {
-    if (any_key) return;
-    cvusb_status_t s;
-    cvusb_status(&s);
-    say(ROW_KEY, C_GRAY, s.keyboards ? "KEYBOARD: TYPE SOMETHING" : "KEYBOARD -");
-}
-
-// ---- the file it was opened with --------------------------------------------------------
-// Pressing A on one of its files (.zip .a0 .b0 .20 .40 .60 .70 .prg) in the card's folders starts
-// the plugin with that file: the menu puts its path, and where it is on the
-// card, in the launch block (cvlaunch.h). Started from the Plugins page,
-// the block has no path. Open the file with cvsd_open_launched(), not by
-// its path, because a character outside ASCII is ? in the path.
-static fs_t open_fs;            // (static: the file system's structures are big)
-static fs_file_t open_f;
-static uint8_t open_sector[512];
-
-// Once, at the start: the card's start takes a second or so, with the
-// screen standing still.
-static void open_start(void) {
-    const cvl_t *b = cvf_launch();                      // the launch block, or NULL
+// ---- the card: the game's file, then the BIOS ------------------------------------------
+// The file the menu opened the plugin with, into buf: its size, or 0 for
+// none (started from the Plugins page: the VIC-20 starts with BASIC)
+static uint32_t read_game(uint8_t *buf, uint32_t max, const char **name) {
+    const cvl_t *b = cvf_launch();
+    *name = "";
     if (!b || !b->path[0]) {
-        say(ROW_FILE, C_GRAY, "FILE -");
-        say(ROW_FILE_SIZE, C_GRAY, "  PICK ONE IN THE MENU");
-        return;
+        if (!cvsd_resume() && !cvsd_init()) {
+            static const char *const l[] = {"THE CARD DIDN'T START.", NULL};
+            stop("VIC-20: the card didn't start", l);
+        }
+        fs_mount(&fs, cvsd_read);
+        return 0;
     }
     const char *slash = strrchr(b->path, '/');
-    const char *name = slash ? slash + 1 : b->path;
-    say(ROW_FILE, C_WHITE, "FILE %s", name);
-    static char note[33];
-    const int r = cvsd_open_launched(&open_fs, b, false, &open_f);    // false: it won't be written to
+    *name = slash ? slash + 1 : b->path;
+    const int r = cvsd_open_launched(&fs, b, false, &file);
     if (r != FS_OK) {
-        say(ROW_FILE_SIZE, C_LRED, "  %s", r == FS_EIO ? "THE CARD DIDN'T START" : "IT WON'T OPEN");
-        snprintf(note, sizeof note, "Can't open %.21s", name);
-        leave_note(note);
-        return;
+        static const char *const l[] = {"THE FILE WON'T OPEN.", NULL};
+        stop(r == FS_EIO ? "VIC-20: the card didn't start" : "VIC-20: the file won't open", l);
     }
-    // YOUR CODE: read the file. Sector k of it, 512 bytes, is at
-    // fs_lba(&open_fs, k) on the card (0 past its end). Here the first one
-    // is read. For a big file, read a few sectors a pass from the loop, so
-    // the loop keeps turning (the kit's examples/open-file).
-    const bool read = open_f.size == 0 || cvsd_read(fs_lba(&open_fs, 0), open_sector);
-    say(ROW_FILE_SIZE, read ? C_WHITE : C_LRED, "  %lu BYTES%s", (unsigned long)open_f.size, read ? "" : ", A READ FAILED");
-    snprintf(note, sizeof note, "Opened %.25s", name);
-    leave_note(note);
-}
-
-// ---- the step: every TV frame -----------------------------------------------------------
-static void step(void) {
-    player_step();
-    usb_step();
-    pads_step();
-    keyboard_step();
-    // YOUR CODE: your plugin's step
-}
-
-// ---- the picture ------------------------------------------------------------------------
-// The frame kernel sets up Graphics II: 768 names at $1800 say which tile
-// is at each 8x8 place, and each third of the screen has its own 256 tiles:
-// patterns at $0000, colors at $2000, 8 bytes a tile. Here tiles 32-95 are
-// the font, in each third, and a place's name is its character.
-//
-// want[] is the video memory the plugin wants and shown[] what the console
-// will hold once the lists sent so far have run. Each frame's list carries
-// as many of the bytes that differ as fit in its time (the kit's examples/frames).
-#define NAMES    0x1800
-#define SPRITES  0x1B00         // (the sprites' tables, to $1FFF: not written)
-#define COLORS   0x2000
-#define VRAM_END 0x3800
-static uint8_t want[VRAM_END], shown[VRAM_END];
-
-static void picture_start(void) {
-    for (int third = 0; third < 3; third++)
-        for (int ch = 32; ch < 96; ch++)
-            for (int r = 0; r < 8; r++) {
-                const int i = third * 0x800 + ch * 8 + r;
-                want[i] = font8[ch - 32][r];
-                want[COLORS + i] = 0xF0 | C_BLACK;      // white on black
-                shown[i] = (uint8_t)~want[i];           // what the console has there isn't known: send it
-                shown[COLORS + i] = (uint8_t)~want[COLORS + i];
-            }
-    memset(shown + NAMES, 0xFF, 768);
-}
-
-// The whole picture, every frame
-static void picture(void) {
-    // YOUR CODE: your picture. This one is the rows of text.
-    for (int r = 0; r < ROWS; r++) {
-        const int n = (int)strlen(text[r]);
-        for (int col = 0; col < 32; col++) {
-            const int i = col - 2;                      // two places each side: the TV cuts the edges
-            const char ch = i >= 0 && i < n ? text[r][i] : ' ';
-            want[NAMES + 32 * r + col] = (uint8_t)(ch >= 32 && ch < 96 ? ch : '?');
+    if (file.size > max) {
+        static const char *const l[] = {"THE FILE IS TOO BIG FOR A", "VIC-20 CARTRIDGE OR PROGRAM.", NULL};
+        stop("VIC-20: the file is too big", l);
+    }
+    static uint8_t sec[512];
+    for (uint32_t at = 0; at < file.size; at += 512) {
+        const uint32_t lba = fs_lba(&fs, at / 512);
+        if (!lba || !cvsd_read(lba, sec)) {
+            static const char *const l[] = {"THE CARD DIDN'T READ.", NULL};
+            stop("VIC-20: the card didn't read", l);
         }
+        const uint32_t n = file.size - at < 512 ? file.size - at : 512;
+        memcpy(buf + at, sec, n);
+        tick();
+    }
+    return file.size;
+}
+
+static void read_bios(uint8_t *buf, uint32_t max) {
+    arc_rom_t roms[3] = {{"901486-01", 0x2000, 0xdb4c43c1, vic20_basic},
+                         {"901486-06", 0x2000, 0xe5e7c174, vic20_kernal},
+                         {"901460-03", 0x1000, 0x83e032a6, vic20_charom}};
+    uint32_t found = arc_roms_load(&fs, "/BIOS", NULL, roms, 3, buf, max, tick);
+    if (found != ARC_ROMS_ALL(3)) found |= arc_roms_load(&fs, "/VIC-20", NULL, roms, 3, buf, max, tick);
+    if (found == ARC_ROMS_ALL(3)) return;
+    static char miss[33];
+    const char *first;
+    const int n = arc_roms_missing(roms, 3, found, &first);
+    snprintf(miss, sizeof miss, "MISSING: %s%s", first, n > 1 ? " AND MORE" : "");
+    const char *const l[] = {"THE VIC-20'S BIOS ISN'T ON", "THE CARD. PUT IT IN /BIOS:", "",
+                             "MAME'S VIC20.ZIP, NO-INTRO'S", "BIOS ZIP, OR THE THREE ROMS:", "",
+                             " BASIC      901486-01", " KERNAL     901486-06 (NTSC)", " CHARACTERS 901460-03",
+                             "", miss, NULL};
+    stop("VIC-20: no BIOS in /BIOS", l);
+}
+
+// ---- the controls -------------------------------------------------------------------------
+// The VIC-20's keys by where MAME's ports have them: column * 8 + row
+enum {
+    K_1 = 0x00, K_3, K_5, K_7, K_9, K_PLUS, K_POUND, K_DEL,
+    K_LARROW = 0x08, K_W, K_R, K_Y, K_I, K_P, K_STAR, K_RETURN,
+    K_CTRL = 0x10, K_A, K_D, K_G, K_J, K_L, K_SEMI, K_CRSR_RIGHT,
+    K_STOP = 0x18, K_LSHIFT, K_X, K_V, K_N, K_COMMA, K_SLASH, K_CRSR_DOWN,
+    K_SPACE = 0x20, K_Z, K_C, K_B, K_M, K_DOT, K_RSHIFT, K_F1,
+    K_CBM = 0x28, K_S, K_F, K_H, K_K, K_COLON, K_EQUAL, K_F3,
+    K_Q = 0x30, K_E, K_T, K_U, K_O, K_AT, K_UPARROW, K_F5,
+    K_2 = 0x38, K_4, K_6, K_8, K_0, K_MINUS, K_HOME, K_F7,
+    K_NONE = 0xff,
+};
+// shift as the key needs it: as held, down, or up
+enum { AS_HELD, SHIFT, NO_SHIFT };
+typedef struct {
+    uint8_t key, shift;
+} vkey_t;
+
+// The keypad (a pad's top and left buttons are its * and #): 1-4 the
+// function keys F1, F3, F5, F7; 5-8 the digits 1-4 (players, levels);
+// 9 Y, 0 N; * RETURN, # SPACE
+static const vkey_t keypad[12] = {
+    {K_N, AS_HELD}, {K_F1, NO_SHIFT}, {K_F3, NO_SHIFT}, {K_F5, NO_SHIFT}, {K_F7, NO_SHIFT}, {K_1, NO_SHIFT},
+    {K_2, NO_SHIFT}, {K_3, NO_SHIFT}, {K_4, NO_SHIFT}, {K_Y, AS_HELD}, {K_RETURN, AS_HELD}, {K_SPACE, AS_HELD},
+};
+
+// A USB keyboard (US layout): letters, digits and symbols as they're
+// printed on it (Shift-2 is @, as typed; the VIC-20 gets its own key for
+// @), F1-F8 (F2 is the VIC-20's Shift-F1), the arrows its two cursor keys,
+// Esc RUN/STOP, Tab CTRL, Alt or Command the Commodore key, Home
+// CLR/HOME, Insert INST, Backspace and Delete DEL, ` and \ its left arrow
+// and pound, Page Up RESTORE.
+#define USAGE_RESTORE 0x4b
+static vkey_t usb_key(uint8_t u, bool shifted) {
+    static const uint8_t letters[26] = {K_A, K_B, K_C, K_D, K_E, K_F, K_G, K_H, K_I, K_J, K_K, K_L, K_M,
+                                        K_N, K_O, K_P, K_Q, K_R, K_S, K_T, K_U, K_V, K_W, K_X, K_Y, K_Z};
+    static const uint8_t digits[10] = {K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9, K_0};
+    // Shift and 1-0 on a US keyboard: ! @ # $ % ^ & * ( )
+    static const vkey_t shifted_digits[10] = {
+        {K_1, SHIFT}, {K_AT, NO_SHIFT}, {K_3, SHIFT}, {K_4, SHIFT}, {K_5, SHIFT},
+        {K_UPARROW, NO_SHIFT}, {K_6, SHIFT}, {K_STAR, NO_SHIFT}, {K_8, SHIFT}, {K_9, SHIFT},
+    };
+    if (u >= 0x04 && u <= 0x1d) return (vkey_t){letters[u - 0x04], AS_HELD};
+    if (u >= 0x1e && u <= 0x27) return shifted ? shifted_digits[u - 0x1e] : (vkey_t){digits[u - 0x1e], AS_HELD};
+    switch (u) {
+    case 0x28: return (vkey_t){K_RETURN, AS_HELD};
+    case 0x29: return (vkey_t){K_STOP, AS_HELD};
+    case 0x2a: return (vkey_t){K_DEL, AS_HELD};
+    case 0x2b: return (vkey_t){K_CTRL, AS_HELD};
+    case 0x2c: return (vkey_t){K_SPACE, AS_HELD};
+    case 0x2d: return shifted ? (vkey_t){K_LARROW, NO_SHIFT} : (vkey_t){K_MINUS, AS_HELD};
+    case 0x2e: return shifted ? (vkey_t){K_PLUS, NO_SHIFT} : (vkey_t){K_EQUAL, AS_HELD};
+    case 0x2f: return (vkey_t){K_COLON, SHIFT};          // [
+    case 0x30: return (vkey_t){K_SEMI, SHIFT};           // ]
+    case 0x31: return (vkey_t){K_POUND, AS_HELD};        // backslash
+    case 0x33: return shifted ? (vkey_t){K_COLON, NO_SHIFT} : (vkey_t){K_SEMI, AS_HELD};
+    case 0x34: return shifted ? (vkey_t){K_2, SHIFT} : (vkey_t){K_7, SHIFT};   // " '
+    case 0x35: return (vkey_t){K_LARROW, AS_HELD};       // `
+    case 0x36: return (vkey_t){K_COMMA, AS_HELD};
+    case 0x37: return (vkey_t){K_DOT, AS_HELD};
+    case 0x38: return (vkey_t){K_SLASH, AS_HELD};
+    case 0x3a: return (vkey_t){K_F1, NO_SHIFT};
+    case 0x3b: return (vkey_t){K_F1, SHIFT};
+    case 0x3c: return (vkey_t){K_F3, NO_SHIFT};
+    case 0x3d: return (vkey_t){K_F3, SHIFT};
+    case 0x3e: return (vkey_t){K_F5, NO_SHIFT};
+    case 0x3f: return (vkey_t){K_F5, SHIFT};
+    case 0x40: return (vkey_t){K_F7, NO_SHIFT};
+    case 0x41: return (vkey_t){K_F7, SHIFT};
+    case 0x49: return (vkey_t){K_DEL, SHIFT};            // Insert
+    case 0x4a: return (vkey_t){K_HOME, AS_HELD};
+    case 0x4c: return (vkey_t){K_DEL, AS_HELD};          // Delete
+    case 0x4f: return (vkey_t){K_CRSR_RIGHT, NO_SHIFT};
+    case 0x50: return (vkey_t){K_CRSR_RIGHT, SHIFT};
+    case 0x51: return (vkey_t){K_CRSR_DOWN, NO_SHIFT};
+    case 0x52: return (vkey_t){K_CRSR_DOWN, SHIFT};
+    case 0xe0: case 0xe4: return (vkey_t){K_CTRL, AS_HELD};
+    case 0xe2: case 0xe3: case 0xe6: case 0xe7: return (vkey_t){K_CBM, AS_HELD};
+    }
+    return (vkey_t){K_NONE, AS_HELD};
+}
+
+static uint8_t held[256 / 8];           // USB keys down, by usage
+
+static void key_event(const cvkey_t *k) {
+    if (k->down) held[k->usage >> 3] |= (uint8_t)(1u << (k->usage & 7));
+    else held[k->usage >> 3] &= (uint8_t)~(1u << (k->usage & 7));
+}
+static bool is_held(int u) { return held[u >> 3] >> (u & 7) & 1; }
+
+static void press(uint8_t *m, uint8_t key) {
+    if (key != K_NONE) m[key >> 3] &= (uint8_t)~(1u << (key & 7));
+}
+
+// The controls into the VIC-20's joystick and keyboard, once a frame
+static void controls(void) {
+    cvin_update(&in);
+    const uint8_t h = in.held;
+    uint8_t j = 0xff;
+    if (h & CVIN_UP) j &= ~0x01;
+    if (h & CVIN_DOWN) j &= ~0x02;
+    if (h & CVIN_LEFT) j &= ~0x04;
+    if (h & CVIN_RIGHT) j &= ~0x08;
+    if (h & (CVIN_FIRE_L | CVIN_FIRE_R)) j &= ~0x20;
+    vic20_joy = j;
+
+    uint8_t m[8];
+    memset(m, 0xff, sizeof m);
+    const bool lshift = is_held(0xe1), rshift = is_held(0xe5);
+    int force = AS_HELD;
+    for (int u = 4; u < 0xe8; u++) {
+        if (!is_held(u) || u == 0xe1 || u == 0xe5) continue;
+        const vkey_t v = usb_key((uint8_t)u, lshift || rshift);
+        press(m, v.key);
+        if (v.shift != AS_HELD) force = v.shift;
+    }
+    if (in.key >= 0) {
+        press(m, keypad[in.key].key);
+        if (keypad[in.key].shift != AS_HELD) force = keypad[in.key].shift;
+    }
+    // a pad's Start, Select and shoulders: F1, F3, F5, F7
+    gamepad_t p;
+    if (cvusb_pad(in.pad, &p)) {
+        if (p.buttons & GP_PLUS) press(m, K_F1);
+        if (p.buttons & GP_MINUS) press(m, K_F3);
+        if (p.buttons & GP_L) press(m, K_F5);
+        if (p.buttons & GP_R) press(m, K_F7);
+        if (p.buttons & (GP_PLUS | GP_MINUS | GP_L | GP_R)) force = NO_SHIFT;
+    }
+    if (force == SHIFT) press(m, K_LSHIFT);
+    else if (force == AS_HELD) {
+        if (lshift) press(m, K_LSHIFT);
+        if (rshift) press(m, K_RSHIFT);
+    }
+    memcpy(vic20_keys, m, sizeof m);
+    static bool restore;
+    if (is_held(USAGE_RESTORE) != restore) {
+        restore = !restore;
+        vic20_restore(restore);
     }
 }
 
-// What each command costs in Z80 cycles (gbkernel.asm's header)
-#define FRAME_T     (262 * 228)
-#define BLANK_T     (70 * 228)
-#define BLANK_LIMIT (BLANK_T - 2000)    // the first part must end inside the blank...
-#define LIST_LIMIT  (FRAME_T - 4000)    // ...and the list well inside the frame
-#define RUN_T       106
-#define PSG_T(n)    (75 + 52 * (n))     // with the ~29 T the sound chip holds the Z80 for at each byte
-#define END_T       54
-static uint8_t list[CVF_LIST_MAX];
-static size_t len;
-static uint32_t cost, cursor;
-
-// The bytes of want[] that differ from shown[], as runs, until `limit`
-// cycles are used up at per_byte cycles a byte. Everything in a list must
-// be safe to run twice: with nothing new, the console runs the last again.
-static void diff(uint32_t limit, uint32_t per_byte) {
-    for (uint32_t scanned = 0; scanned < VRAM_END;) {
-        if (cursor == SPRITES) cursor = COLORS;
-        const uint32_t i = cursor, end = i < NAMES ? NAMES : i < SPRITES ? SPRITES : VRAM_END;
-        if (want[i] == shown[i]) {
-            cursor = (cursor + 1) % VRAM_END;
-            scanned++;
-            continue;
-        }
-        if (cost + RUN_T + per_byte > limit) return;
-        // a run from here: up to 255 bytes, to the table's end, while the
-        // time lasts, stopping at 4 bytes in a row that are right already
-        uint32_t n = 0, same = 0;
-        while (n < 255 && i + n < end && cost + RUN_T + per_byte * (n + 1) <= limit) {
-            same = want[i + n] == shown[i + n] ? same + 1 : 0;
-            if (same == 4) break;
-            n++;
-        }
-        n -= same == 4 ? 3 : same;                      // not the right ones at its end
-        list[len++] = 1;
-        list[len++] = (uint8_t)i;
-        list[len++] = (uint8_t)(i >> 8 | 0x40);
-        list[len++] = (uint8_t)n;
-        memcpy(list + len, want + i, n);
-        memcpy(shown + i, want + i, n);                 // it will be so, once this list has run
-        len += n;
-        cost += RUN_T + per_byte * n;
-        cursor = (i + n) % VRAM_END;
-        scanned += n;
-    }
-}
-
-// ---- the sound ----------------------------------------------------------------------------
-// The sound chip's ten bytes: tone low, tone high and volume for voices 0
-// to 2, then the noise's volume (a volume's low 4 bits: 0 loudest, 15 off).
-// Every list carries all of them, changed or not. Now and then the console
-// reads a byte from the cart wrong, and a register written only once would
-// keep the wrong value, a drone, until RESET.
-static uint8_t psg[10] = {0x80, 0x00, 0x9F, 0xA0, 0x00, 0xBF, 0xC0, 0x00, 0xDF, 0xFF};   // all off
-
-static void sound(void) {
-    // YOUR CODE: your sound, into psg[]. Make it about as loud as an
-    // ordinary ColecoVision cartridge (docs/testing.md, "How loud").
-    list[len++] = 2;
-    list[len++] = sizeof psg;
-    memcpy(list + len, psg, sizeof psg);
-    len += sizeof psg;
-    cost += PSG_T(sizeof psg);
-}
-
-// ---- the start, and the loop ------------------------------------------------------------
-static void rows_start(void) {
-    say(ROW_TITLE, C_LYELLOW, "%s", NAME);
-    say(ROW_BY, C_GRAY, "BY %s", BY);
-    say(ROW_RESET, C_GRAY, "RESET: BACK TO THE MENU");
-}
-
+// ---- the loop -------------------------------------------------------------------------------
 int main(void) {
-    // First thing: the console is parked, waiting for a cartridge to appear.
     static const cvf_config_t cfg = {gbkernel_bin, GBKERNEL_BIN_LEN, handoff_bin, HANDOFF_BIN_LEN};
     cvf_start(&cfg);
     cvd_start();
-    picture_start();
     cvin_init(&in);
-    leave_note(NAME);
-    rows_start();
-    open_start();
-    cvusb_start();              // after the kernel's start: a host, for what is plugged into the hub
+    nescv_init(&enc);
+    vicpic_init(&pic);
+    memcpy(vic_pen, vicview_tms, sizeof vic_pen);   // the VIC draws in the console's colours
+    vicsound_init(&snd);
+    cvf_note("VIC-20");
 
-    // YOUR CODE: set up your plugin here
+    // The file, read into the picture's buffer (free until the VIC-20
+    // starts) and put in the expansion port; then the BIOS, found through
+    // the same buffer
+    uint8_t *const scratch = &vic_bitmap[0][0];
+    const char *name;
+    const uint32_t size = read_game(scratch, sizeof vic_bitmap, &name);
+    memset(&load, 0, sizeof load);
+    if (size) {
+        vicload(name, scratch, size, vicload_prg, VICLOAD_SCRATCH, false, &load);
+        if (load.error) {
+            const char *const l[] = {load.error, NULL};
+            static char note[80];               // (cvf_note keeps 32: cut there, so GCC sees no truncation)
+            snprintf(note, sizeof note, "VIC-20: %s", load.error);
+            stop(note, l);
+        }
+    }
+    read_bios(scratch, sizeof vic_bitmap);
+    cvusb_start();
 
-    bool pending = false;       // a list is made and not taken yet
-    uint32_t seen = 0;
+    vic20_power_on();
+    bool pending = false, counting = false;  // (late lists counted from the first list in)
+    size_t len = 0;
+    // (seen one behind: the first list is made now, for the next frame)
+    uint32_t seen = cvf_frames() - 1, second = time_us_32(), pics = 0, slowest = 0;
     for (;;) {
         const uint32_t t = time_us_32();
-        // Every pass: is the console still on, has RESET been pressed? On
-        // RESET this doesn't return: the cart goes back to the menu.
         cvf_task(t);
-        cvusb_task();           // every pass: the USB port's work (it never waits)
+        cvusb_task();
         cvkey_t k;
-        while (cvusb_key(&k)) key_in(&k);
-        // Never drop a list: shown[] already counts on it. Offer it until it is taken.
-        if (pending && cvf_publish(list, len)) pending = false;
+        while (cvusb_key(&k)) key_event(&k);
+        if (pending && cvf_publish(list, len)) {
+            pending = false;
+            if (counting) arc_late_published(&late);
+            else {                              // the first: waiting now, and counted from here
+                arc_late_start(&late, cvf_frames(), cvf_waiting());
+                counting = true;
+            }
+        }
+        if (t - second >= 1000000) {
+            second += 1000000;
+            uint32_t unsel, early, unhdr;
+            cvf_bus_counts(&unsel, &early, &unhdr);
+            static char note[80];               // (cvf_note keeps 32: cut there, so GCC sees no truncation)
+            snprintf(note, sizeof note, "VIC20 %lu/s %luL %lu.%lums s%lu h%lu", (unsigned long)pics,
+                     (unsigned long)(counting ? arc_late(&late, cvf_frames(), cvf_waiting()) : 0), (unsigned long)(slowest / 1000),
+                     (unsigned long)(slowest / 100 % 10), (unsigned long)unsel, (unsigned long)unhdr);
+            note[32] = 0;
+            cvf_note(note);
+            pics = 0;
+            slowest = 0;
+        }
         if (pending || cvf_frames() == seen) continue;
-        seen = cvf_frames();                            // a TV frame has started: make the list for the next
+        seen = cvf_frames();
+        // a TV frame has begun: a VIC-20 frame, and the list for the next
         uint8_t joy, fire, key;
-        cvf_input(&joy, &fire, &key);                   // the controller, as the console read it this frame
+        cvf_input(&joy, &fire, &key);
         cvin_frame(&in, joy, fire, key);
-        step();
-        picture();
-        len = 0;
-        cost = 480;                                     // the kernel's own start of a frame
-        sound();                                        // the whole sound chip, every list
-        diff(BLANK_LIMIT, 23);                          // the blank part: 23 cycles a byte
-        list[len++] = 0;
-        cost += END_T;
-        diff(LIST_LIMIT, 31);                           // while the picture is drawn: 31
-        list[len++] = 0;
+        controls();
+        vic20_run_frame();
+        if (vic20_frame == VICLOAD_TYPE_FRAME && (load.prg || load.type[0])) vicload_inject(&load);
+        if (vicpic_send(&pic, &enc, clock_us, t + PICTURE_US)) pics++;
+        uint8_t psg[11];
+        const int npsg = vicsound_psg(&snd, vic.reg, psg);
+        len = nescv_tv_frame(&enc, psg, npsg, list);
         pending = true;
+        const uint32_t used = time_us_32() - t;
+        if (used > slowest) slowest = used;
     }
 }

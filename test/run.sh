@@ -309,18 +309,53 @@ b2b_fails() {
 # pattern that starts with ! must not show ('!psg.* F0').
 # card() puts files of yours on a card image too, FILE=/PATH:
 #   card "MS-DOS FAT32:MBRSPUD:fat32" "$out/game.rom=/GAMES/GAME.ROM"
-if wanted vic20; then
-    PC_END=3000 PC_SCRIPT="500:joy=up+fire 900:joy= 1200:key=5 1500:key= 2000:joy=fire2 2300:joy=" \
-        run vic20 "$kit/src" 'back to the menu'
+# The VIC-20 needs its BIOS, which the kit can't include: VIC20_BIOS=FILE
+# (MAME's vic20.zip, No-Intro's BIOS zip) for the runs that start it, and
+# VIC20_GAME=FILE (a game's zip of yours) for the one that plays a game.
+# Without them, those runs are left out and say so. The program run makes
+# its own BASIC program, and the no-BIOS run needs nothing.
+vic20_build="--src ../lib/nescv/nescv.c --src ../lib/arcade/arcroms.c --src ../lib/scalen/scalen.c --define NESCV_FAST_KEYS --define NESCV_MEMO_BITS=10"
+if wanted vic20-nobios; then
+    card "MS-DOS FAT32:MBRSPUD:fat32" /BIOS /VIC-20
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-fat32.cdr PC_END=2500 \
+        run vic20-nobios "$kit/src" $vic20_build 'note "VIC-20: no BIOS in /BIOS"' 'back to the menu'
 fi
-if wanted vic20-usb; then
-    PC_END=4000 PC_SCRIPT="2000:pad=south+l 2100:lstick=1500,-900 2200:rstick=-2048,2047 2400:pad=east+up 2600:keydown=0B 2650:keyup=0B 2700:mods=02 2750:keydown=1E 2800:keyup=1E 2850:mods=0 2900:keydown=0C 2950:keyup=0C 3000:keydown=2A 3050:keyup=2A 3800:snap=usb" \
-        run vic20-usb "$kit/src" 'usb: the port is a host' 'back to the menu'
+if wanted vic20-basic; then
+    if [ -f "${VIC20_BIOS:-}" ]; then
+        card "MS-DOS FAT32:MBRSPUD:fat32" "$VIC20_BIOS=/BIOS/VIC20.ZIP"
+        # typed on a USB keyboard: PRINT 6*7, Return
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fat32.cdr PC_END=6000 PC_SCRIPT="4000:keydown=13 4040:keyup=13 4080:keydown=15 4120:keyup=15 4160:keydown=0C 4200:keyup=0C 4240:keydown=11 4280:keyup=11 4320:keydown=17 4360:keyup=17 4400:keydown=2C 4440:keyup=2C 4480:keydown=23 4520:keyup=23 4560:mods=02 4580:keydown=25 4620:keyup=25 4640:mods=0 4680:keydown=24 4720:keyup=24 4760:keydown=28 4800:keyup=28 5800:snap=basic" \
+            run vic20-basic "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L' 'back to the menu'
+    else
+        echo "vic20-basic"; echo "  (left out: VIC20_BIOS isn't a file)"
+    fi
 fi
-if wanted vic20-open; then
-    card "MS-DOS FAT32:MBRSPUD:fat32"
-    PC_CARD=$out/card-fat32.cdr PC_OPEN="/A first file.txt" PC_END=2500 \
-        run vic20-open "$kit/src" 'back to the menu'
+if wanted vic20-prg; then
+    if [ -f "${VIC20_BIOS:-}" ]; then
+        # 10 PRINT "PARROT";FRE(0) / 20 GOTO 10, at $1201: 24K of RAM added, RUN typed
+        python3 -c 'import sys
+p = bytes([0x01, 0x12, 0x10, 0x12, 10, 0, 0x99]) + b"\"PARROT\";" + bytes([0xb8]) + b"(0)\0" + bytes([0x16, 0x12, 20, 0, 0x89]) + b"10\0\0\0"
+open(sys.argv[1], "wb").write(p)' "$out/parrot.prg"
+        card "MS-DOS FAT32:MBRSPUD:fat32" "$VIC20_BIOS=/BIOS/VIC20.ZIP" "$out/parrot.prg=/VIC-20/PARROT.PRG"
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fat32.cdr PC_OPEN="/VIC-20/PARROT.PRG" PC_END=6000 PC_SCRIPT="5800:snap=prg" \
+            run vic20-prg "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L' 'back to the menu'
+    else
+        echo "vic20-prg"; echo "  (left out: VIC20_BIOS isn't a file)"
+    fi
+fi
+if wanted vic20-game; then
+    if [ -f "${VIC20_BIOS:-}" ] && [ -f "${VIC20_GAME:-}" ]; then
+        card "MS-DOS FAT32:MBRSPUD:fat32" "$VIC20_BIOS=/BIOS/VIC20.ZIP" "$VIC20_GAME=/VIC-20/GAME.ZIP"
+        # keypad 1 (F1), then the stick round with fire
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fat32.cdr PC_OPEN="/VIC-20/GAME.ZIP" PC_END=12000 PC_SCRIPT="5000:key=1 5200:key= 6000:joy=left+fire 6500:joy=right 7000:joy=up+fire 7500:joy=down 8000:joy= 11800:snap=game" \
+            run vic20-game "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L' 'psg .*[9BDF][0-9A-E]( |$)' 'back to the menu'
+    else
+        echo "vic20-game"; echo "  (left out: VIC20_BIOS and VIC20_GAME aren't both files)"
+    fi
 fi
 # ---- the examples ----
 # (left out with examples/: tools/new-plugin.py --examples keeps them)

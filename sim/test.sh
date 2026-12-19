@@ -141,19 +141,29 @@ tree() {
 # add what your plugin's log must show, as grep -E patterns:
 # its note ('note "Saved"'), PSG bytes ('psg 9F'), MIDI ('midi 90 3C'). A
 # pattern that starts with ! must not show ('!psg.* F0').
-if wanted vic20; then
-    run vic20 "$kit/src" --ms 3000 --script "500:joy=up+fire 900:joy= 1200:key=5 1500:key= 2000:joy=fire2 2300:joy="
-    expect 'back to the menu'
+# The VIC-20's runs need its BIOS (VIC20_BIOS=FILE) and, for a game,
+# VIC20_GAME=FILE, as in test/run.sh; the no-BIOS run needs nothing.
+vic20_build="--src ../lib/nescv/nescv.c --src ../lib/arcade/arcroms.c --src ../lib/scalen/scalen.c --define NESCV_FAST_KEYS --define NESCV_MEMO_BITS=10"
+if wanted vic20-nobios; then
+    tree "$out/card"; mkdir -p "$out/card/BIOS" "$out/card/VIC-20"
+    # shellcheck disable=SC2086
+    run vic20-nobios-folder "$kit/src" $vic20_build --card "$out/card" --ms 2500
+    expect 'note "VIC-20: no BIOS in /BIOS"' 'back to the menu'
+    same_as vic20-nobios picture
 fi
-if wanted vic20-usb; then
-    run vic20-usb "$kit/src" --ms 4000 --script "2000:pad=south+l 2100:lstick=1500,-900 2200:rstick=-2048,2047 2400:pad=east+up 2600:keydown=0B 2650:keyup=0B 2700:mods=02 2750:keydown=1E 2800:keyup=1E 2850:mods=0 2900:keydown=0C 2950:keyup=0C 3000:keydown=2A 3050:keyup=2A 3800:snap=usb"
-    expect 'usb: the port is a host' 'back to the menu'
-fi
-if wanted vic20-open; then
-    tree "$out/card"
-    run vic20-open-folder "$kit/src" --card "$out/card" --open "/A first file.txt" --ms 2500
-    expect 'back to the menu'
-    same_as vic20-open picture
+if wanted vic20-game; then
+    if [ -f "${VIC20_BIOS:-}" ] && [ -f "${VIC20_GAME:-}" ]; then
+        tree "$out/card"; mkdir -p "$out/card/BIOS" "$out/card/VIC-20"
+        cp "$VIC20_BIOS" "$out/card/BIOS/VIC20.ZIP"; cp "$VIC20_GAME" "$out/card/VIC-20/GAME.ZIP"
+        # (not compared with test/run.sh's: a card folder reads at another
+        # speed than its image, so the game starts a frame apart)
+        # shellcheck disable=SC2086
+        run vic20-game-folder "$kit/src" $vic20_build --card "$out/card" --open /VIC-20/GAME.ZIP --ms 12000 \
+            --script "5000:key=1 5200:key= 6000:joy=left+fire 6500:joy=right 7000:joy=up+fire 7500:joy=down 8000:joy= 11800:snap=game"
+        expect 'note "VIC20 [56][0-9]/s 0L' 'psg .*[9BDF][0-9A-E]( |$)' 'back to the menu'
+    else
+        echo "vic20-game"; echo "  (left out: VIC20_BIOS and VIC20_GAME aren't both files)"
+    fi
 fi
 # ---- the examples ----
 # (left out with examples/: tools/new-plugin.py --examples keeps them)

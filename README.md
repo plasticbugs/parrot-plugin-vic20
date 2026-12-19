@@ -1,35 +1,54 @@
 # VIC-20
 
-Commodore VIC-20 cartridges and programs on the ColecoVision.
+Commodore VIC-20 cartridges and programs on the ColecoVision. Started from the Plugins page, with no game picked, it starts in the VIC-20's BASIC.
 
 ## Controls
 
-- Stick, fire buttons and keypad: shown on the TV and counted as you press them
-- A USB game pad: works like the console's controller. The d-pad or left stick is the stick, B and A are the fire buttons, and X and Y are the keypad's \* and #. Its buttons and sticks show on the TV.
-- A USB keyboard: what you type shows on the TV
+- Stick: the VIC-20's joystick
+- Either fire button: the joystick's fire button
+- Keypad 1, 2, 3, 4: F1, F3, F5, F7
+- Keypad 5, 6, 7, 8: the keys 1, 2, 3, 4
+- Keypad 9 and 0: Y and N
+- Keypad \*: RETURN
+- Keypad #: SPACE
+- A USB game pad: the d-pad or left stick is the joystick, B and A fire, X is RETURN, Y is SPACE, Start F1, Select F3, L F5 and R F7
+- A USB keyboard: the VIC-20's keyboard, with the symbols where a US keyboard prints them. Esc is RUN/STOP, Page Up RESTORE, Tab CTRL, Alt or Command the Commodore key, Home CLR/HOME, Insert INST, the arrows the cursor keys, F1 to F8 the function keys
 - RESET, or both fire buttons and \* held for 2 seconds (Select and Start on a USB pad): back to the cart's menu
 
 ## What it needs
 
-- For game pads and a keyboard, you need a powered USB hub between them and the cart, because the cart can't power them.
-- It opens `.zip`, `.a0`, `.b0`, `.20`, `.40`, `.60`, `.70` and `.prg` files from the card. Press A on one in the card's folders to start it with that file.
-- Its files go in `/VIC-20` on the card.
+- The VIC-20's BIOS in `/BIOS` on the card: MAME's `vic20.zip`, No-Intro's `[BIOS] Commodore VIC-20 (USA).zip`, or the three ROMs, BASIC (901486-01), the NTSC KERNAL (901486-06) and the characters (901460-03). It knows them by what's in them, so their names don't matter.
+- Games go in `/VIC-20`. It opens No-Intro's zips and the `.a0`, `.b0`, `.20`, `.40`, `.60` and `.70` cartridge files, named for where they go, and `.prg` programs.
+- A program that loads below $2000 is put in memory once the VIC-20 has started and RUN is typed for it, with 3K or 24K of RAM added if its address asks for it. For a cartridge with "(SYS nnnnn)" in its name, the SYS is typed.
+- For game pads and a keyboard, a powered USB hub between them and the cart.
+
+## How it differs from a VIC-20
+
+- The TV shows 192 lines. A screen of up to 192 lines (most games use 184) is shown whole. A taller one is squeezed to fit, with pairs of lines made one, spread evenly.
+- When most of the screen changes at once, as when a game scrolls all of it, the cart may not have time for all of it in one frame. Then the part it didn't get to shows a frame later.
+- A multicolour character has four colours in each row of 8 pixels, and the console two, so where four meet, two of them show.
+- The console has 15 colours to the VIC-20's 16, so purple and light purple are both magenta, cyan and light cyan both cyan, and yellow and light yellow both light yellow.
+- The sound is the three voices and the noise on the console's sound chip, set once a frame. The lowest bass notes play an octave or two higher, and the noise has 3 pitches where the VIC-20 has 128.
+- There's no tape, disk drive, printer, paddle or light pen. It's an NTSC VIC-20, so a PAL-only game may not run right.
 
 ## Credits
 
+- The VIC-20 follows MAME 0.288's vic20 driver: `vic20.cpp` by Curt Coder, the 6560 VIC by Peter Trauner, the 6522 VIA by Peter Trauner and Mathis Rosenhauer, the 6502 by Olivier Galibert and the scheduler by Aaron Giles, BSD 3-Clause: <https://github.com/mamedev/mame>
+- The picture encoder, lib/nescv, from the Parrot Cart NES plugin, by the Parrot Cart contributors, LGPL 2.1: <https://github.com/plasticbugs/parrot-plugin-nes>
+- The colours are from VICE's palette, as MAME has it.
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
 
-Source: put your repository's address here.
+VIC-20 is a trademark of its owner. This plugin isn't made or approved by them.
+
+Source: <https://github.com/plasticbugs/parrot-plugin-vic20>
 
 ## License
 
-BSD-3-Clause. See LICENSE. THIRD-PARTY.md lists the parts that came from other projects.
+BSD-3-Clause, except lib/nescv, which is LGPL 2.1. See LICENSE. THIRD-PARTY.md lists the parts that came from other projects.
 
 ## Building
-
-Your code is in `src/main.c`, where it says YOUR CODE. To build `build/VIC20.CVP`:
 
 ```sh
 cmake -B build -G Ninja \
@@ -37,8 +56,15 @@ cmake -B build -G Ninja \
 ninja -C build
 ```
 
-- docs/getting-started.md: installing the tools, and using the card
-- docs/features.md: the features and how to use them
-- docs/testing.md: `test/run.sh --plugin` tries it on a model of the console
-- docs/simulator.md: `sim/run.sh src` plays it in a window, with sound and controls
-- docs/release-checklist.md: what to check before you tag a release
+That makes `build/VIC20.CVP`, for the card's `/PLUGINS/SYSTEMS` folder.
+
+## Testing
+
+The VIC-20 itself (`src/vic20.c`, `via6522.c`, `vic6560.c`) is checked against MAME 0.288, frame by frame, with the Mac model in `test/vic20`:
+
+- `test/vic20/mk.sh` builds the model.
+- `test/vic20/compare.sh OUT FRAMES GAME.zip...` runs each game in MAME (from its software list entry, headless) and in the model, with the same inputs (`test/vic20/play.script`), and compares the RAM, the colour RAM, the 6502's registers, the VIC's and the VIAs' registers each frame, a picture each second, and every write to the VIC with its time.
+- `test/vic20/bench.c` counts a list's work on the cart's M33 with `tools/armcount` (the command is in the file).
+- `sim/vic20.sh --card CARD --open /VIC-20/GAME.zip` plays it in the simulator.
+
+The plugin itself runs on the kit's models of the console and the card with `test/run.sh --plugin`. The BIOS isn't in the repository, so give it and a game of yours: `VIC20_BIOS=vic20.zip VIC20_GAME=game.zip test/run.sh --plugin`. Without them only the run with no BIOS on the card is made. `sim/test.sh` takes the same two.

@@ -1,6 +1,9 @@
 # What in this repository came from elsewhere
 
-The plugin's code is BSD-3-Clause (`LICENSE`). The plugin template it
+The plugin's code is BSD-3-Clause (`LICENSE`). It's built with the kit's
+`lib/m6502` and `lib/sched` (MAME's 6502 and scheduler, BSD 3-Clause),
+`lib/nescv` (LGPL 2.1), `lib/arcade`'s `arcroms.c` and `lib/scalen` (MIT),
+listed below with the rest of the kit. The plugin template it
 started from (its build files, `lib/`, `test/`, `tools/`, `docs/` and
 workflows) and the copy of the cart's SDK in `sdk/` are by the Parrot Cart
 contributors, under the MIT license below. These parts came from other
@@ -8,6 +11,9 @@ projects and keep their original licenses:
 
 | Where | What | License |
 |---|---|---|
+| `src/vic20.c`, `vic20.h` | the Commodore VIC-20 (NTSC), from [MAME](https://github.com/mamedev/mame) 0.288's `src/mame/commodore/vic20.cpp` (Curt Coder), in C | BSD 3-Clause (`LICENSE`; MAME's own is the same) |
+| `src/vic6560.c`, `vic6560.h` | the MOS 6560 VIC, from MAME 0.288's `src/devices/sound/mos6560.cpp` (Peter Trauner), in C, with its palette (VICE's) | BSD 3-Clause |
+| `src/via6522.c`, `via6522.h` | the MOS 6522 VIA, from MAME 0.288's `src/devices/machine/6522via.cpp` (Peter Trauner, Mathis Rosenhauer), in C | BSD 3-Clause |
 | `sdk/firmware/revc/sdk/tinyusb/` | [TinyUSB](https://github.com/hathach/tinyusb) (Ha Thach and contributors), with the cart's fixes, listed in its `VENDORED.md` | MIT (`sdk/firmware/revc/sdk/tinyusb/LICENSE`) |
 | `sdk/firmware/revc/sdk/xinput.c`, `xinput.h` and the Xbox pads' driver in `cvpad.c` | ported from [OGX-Mini](https://github.com/wiredopposite/OGX-Mini)'s wired host drivers (Copyright (c) 2024 wiredOpposite, (c) 2024 OpenStickCommunity, (c) 2021 Jason Skuby, (c) 2020 Ryan Wendland), in C | MIT (in `xinput.c`) |
 | `sdk/firmware/revc/sdk/sw2pro.c`, `sw2pro.h` | the Switch 2 Pro Controller's start, flash addresses, calibration and report layout, from [SDL](https://github.com/libsdl-org/SDL)'s `src/joystick/hidapi/SDL_hidapi_switch2.c` (Copyright (C) 1997-2026 Sam Lantinga; its Switch 2 code contributed by Valve Corporation), written again in C for the cart | zlib (in `sw2pro.c`) |
