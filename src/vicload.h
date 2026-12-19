@@ -37,6 +37,7 @@ typedef struct {
     bool prg;                           // a program waits in vicload_prg
     uint16_t prg_load, prg_len;
     int blocks;                         // cartridge blocks put in
+    bool stick_first;                   // reads the paddles, but plays with a stick (vicpad.h)
 } vicload_t;
 
 // (also the scratch a zip's entry can unpack into: vicload(..., vicload_prg, VICLOAD_SCRATCH, ...))

@@ -8,7 +8,8 @@
 // picture goes to the console through lib/nescv (vicview.c picks the part
 // the TV shows), its sound to the console's SN76489 (vicsound.c). The
 // controller is its joystick, the keypad its most needed keys, a USB
-// keyboard its keyboard.
+// keyboard its keyboard. For a game that wants paddles (vicpad.h), the
+// controllers, the USB pads' sticks and a USB mouse are its paddles.
 //
 // The BIOS (BASIC, the NTSC KERNAL and the characters) comes from the
 // card's /BIOS folder, or the plugin's /VIC-20, found by size and CRC-32:
@@ -16,7 +17,8 @@
 //
 // The note, left for the menu when RESET goes back: pictures a second, the
 // lists the console ran again (late), the slowest frame's work lately, and
-// the bus loop's refused addresses, as the arcade plugins have it.
+// the bus loop's refused addresses, as the arcade plugins have it; and P
+// when the controls are the paddles.
 #include <stdio.h>
 #include <string.h>
 
@@ -35,6 +37,7 @@
 #include "nescv/nescv.h"
 #include "vic20.h"
 #include "vicload.h"
+#include "vicpad.h"
 #include "vicpic.h"
 #include "vicsound.h"
 
@@ -250,16 +253,104 @@ static void press(uint8_t *m, uint8_t key) {
     if (key != K_NONE) m[key >> 3] &= (uint8_t)~(1u << (key & 7));
 }
 
+// ---- the paddles ----------------------------------------------------------------------------
+// Commodore's paddles, as the games read them: paddle 1 is POT X with its
+// fire on the joystick's left line, paddle 2 POT Y with its fire on the
+// right line. (MAME's paddles, the Atari VCS's, have them the other way
+// round: its paddle 1's knob with paddle 2's button.) A knob all the way
+// to the left (anticlockwise) reads $FF, to the right $00, as MAME's
+// PORT_REVERSE has it: the games move their bat right as the value falls.
+//
+// Paddle 1: controller 1 and USB pad 1 (its left stick), or the mouse.
+// Paddle 2: controller 2 and USB pad 2 (its left stick), or pad 1's right
+// stick with ZR its fire.
+#define TURN 4                          // a stick or d-pad held: knob steps a frame (a turn in about a second)
+#define STICK_FULL 1800                 // an analog stick this far out is the knob at its end
+#define STICK_MOVED 48                  // an analog stick that moved this far since it last set the knob sets it
+#define MOUSE_STEP 3                    // mouse counts a knob step
+static uint8_t knob[2] = {128, 128};    // 0 left .. 255 right
+static int16_t stick_at[2][2];          // [paddle][pad 1's stick or the other] where each last set the knob
+static int mouse_rest;
+static vicpad_auto_t pad_auto;
+static int by_hand = -1;                // -1: automatic; 0 the stick, 1 the paddles (both fires and #)
+static bool paddles;
+static uint8_t c2_held;                 // controller 2: CVIN_* bits
+
+static void turn(int i, int by) {
+    const int k = knob[i] + by;
+    knob[i] = (uint8_t)(k < 0 ? 0 : k > 255 ? 255 : k);
+}
+
+// an analog stick's x, -2048..2047, as the knob, when it has moved
+static void stick(int i, int src, int x) {
+    if (x - stick_at[i][src] < STICK_MOVED && stick_at[i][src] - x < STICK_MOVED) return;
+    stick_at[i][src] = (int16_t)x;
+    const int k = 128 + x * 128 / STICK_FULL;
+    knob[i] = (uint8_t)(k < 0 ? 0 : k > 255 ? 255 : k);
+}
+
+// the paddles from the controls: the knobs, and the fire buttons (bit 0 paddle 1's).
+// Off, they stay where they are (the mouse's movement is taken and dropped).
+static uint8_t paddle_controls(bool on) {
+    cvmouse_t m;
+    if (!on) {
+        (void)cvusb_mouse(&m);
+        return 0;
+    }
+    uint8_t fire = 0;
+    const uint8_t c[2] = {in.console_held, c2_held};
+    for (int i = 0; i < 2; i++) {
+        if (c[i] & CVIN_LEFT) turn(i, -TURN);
+        if (c[i] & CVIN_RIGHT) turn(i, TURN);
+        if (c[i] & (CVIN_FIRE_L | CVIN_FIRE_R)) fire |= (uint8_t)(1 << i);
+        gamepad_t p;
+        if (!cvusb_pad(i, &p)) continue;
+        if (p.buttons & GP_LEFT) turn(i, -TURN);
+        if (p.buttons & GP_RIGHT) turn(i, TURN);
+        if (p.buttons & (GP_SOUTH | GP_EAST)) fire |= (uint8_t)(1 << i);
+        stick(i, 0, p.lx);
+        if (i == 0) {                   // pad 1's right stick: paddle 2
+            stick(1, 1, p.rx);
+            if (p.buttons & GP_ZR) fire |= 2;
+        }
+    }
+    if (cvusb_mouse(&m)) {
+        mouse_rest += (int)m.dx;
+        const int steps = mouse_rest / MOUSE_STEP;
+        mouse_rest -= steps * MOUSE_STEP;
+        turn(0, steps);
+        if (m.buttons & 1) fire |= 1;
+    }
+    return fire;
+}
+
 // The controls into the VIC-20's joystick and keyboard, once a frame
 static void controls(void) {
     cvin_update(&in);
     const uint8_t h = in.held;
+    // both fire buttons held and # pressed: the stick or the paddles, by hand
+    static bool combo;
+    const bool both = (h & (CVIN_FIRE_L | CVIN_FIRE_R)) == (CVIN_FIRE_L | CVIN_FIRE_R);
+    if (both && in.key == CVIN_HASH) {
+        if (!combo) by_hand = paddles ? 0 : 1;
+        combo = true;
+    } else combo = false;
+    paddles = by_hand >= 0 ? by_hand == 1 : pad_auto.on;
     uint8_t j = 0xff;
-    if (h & CVIN_UP) j &= ~0x01;
-    if (h & CVIN_DOWN) j &= ~0x02;
-    if (h & CVIN_LEFT) j &= ~0x04;
-    if (h & CVIN_RIGHT) j &= ~0x08;
-    if (h & (CVIN_FIRE_L | CVIN_FIRE_R)) j &= ~0x20;
+    const uint8_t fire = paddle_controls(paddles);
+    if (paddles) {
+        if (fire & 1) j &= ~0x04;       // paddle 1's fire: the left line
+        if (fire & 2) j &= ~0x08;       // paddle 2's: the right line
+        vic_pot[0] = (uint8_t)(255 - knob[0]);
+        vic_pot[1] = (uint8_t)(255 - knob[1]);
+    } else {
+        if (h & CVIN_UP) j &= ~0x01;
+        if (h & CVIN_DOWN) j &= ~0x02;
+        if (h & CVIN_LEFT) j &= ~0x04;
+        if (h & CVIN_RIGHT) j &= ~0x08;
+        if (h & (CVIN_FIRE_L | CVIN_FIRE_R)) j &= ~0x20;
+        vic_pot[0] = vic_pot[1] = 0xff;     // a joystick has no pots
+    }
     vic20_joy = j;
 
     uint8_t m[8];
@@ -272,7 +363,7 @@ static void controls(void) {
         press(m, v.key);
         if (v.shift != AS_HELD) force = v.shift;
     }
-    if (in.key >= 0) {
+    if (in.key >= 0 && !combo) {
         press(m, keypad[in.key].key);
         if (keypad[in.key].shift != AS_HELD) force = keypad[in.key].shift;
     }
@@ -353,22 +444,30 @@ int main(void) {
             uint32_t unsel, early, unhdr;
             cvf_bus_counts(&unsel, &early, &unhdr);
             static char note[80];               // (cvf_note keeps 32: cut there, so GCC sees no truncation)
-            snprintf(note, sizeof note, "VIC20 %lu/s %luL %lu.%lums s%lu h%lu", (unsigned long)pics,
+            snprintf(note, sizeof note, "VIC20 %lu/s %luL %lu.%lums s%lu h%lu%s", (unsigned long)pics,
                      (unsigned long)(counting ? arc_late(&late, cvf_frames(), cvf_waiting()) : 0), (unsigned long)(slowest / 1000),
-                     (unsigned long)(slowest / 100 % 10), (unsigned long)unsel, (unsigned long)unhdr);
+                     (unsigned long)(slowest / 100 % 10), (unsigned long)unsel, (unsigned long)unhdr, paddles ? " P" : "");
             note[32] = 0;
             cvf_note(note);
             pics = 0;
             slowest = 0;
         }
-        if (pending || cvf_frames() == seen) continue;
+        // A VIC-20 frame only once the console has taken the last list. A
+        // list that missed its frame (the first one often does) would
+        // otherwise leave one list waiting in the SDK and the next one here
+        // for good, and every picture would reach the TV a frame later
+        // (0.1.0's did). Now a list that misses its frame is run again, once.
+        if (pending || cvf_waiting() || cvf_frames() == seen) continue;
         seen = cvf_frames();
         // a TV frame has begun: a VIC-20 frame, and the list for the next
         uint8_t joy, fire, key;
         cvf_input(&joy, &fire, &key);
         cvin_frame(&in, joy, fire, key);
+        cvf_input2(&joy, &fire, &key);  // controller 2: paddle 2
+        c2_held = (uint8_t)((~joy & 0x0F) | (fire & 1 ? 0 : CVIN_FIRE_L) | (fire & 2 ? 0 : CVIN_FIRE_R));
         controls();
         vic20_run_frame();
+        if (!load.stick_first) vicpad_auto(&pad_auto, vic_pot_reads);
         if (vic20_frame == VICLOAD_TYPE_FRAME && (load.prg || load.type[0])) vicload_inject(&load);
         if (vicpic_send(&pic, &enc, clock_us, t + PICTURE_US)) pics++;
         uint8_t psg[11];

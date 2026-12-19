@@ -62,14 +62,18 @@ static bool put_at(uint32_t addr, const uint8_t *p, uint32_t n, vicload_t *out) 
 }
 
 // Cartridges that carry RAM of their own, by their ROM's CRC-32 (MAME's
-// software list: feature slot "3k"): the Super Expander's 3 KB at $0400
-static void cart_ram(const uint8_t *p, uint32_t n) {
-    if (arc_crc32(0, p, n) == 0xc576ba40u) vic20_ram3k = true;
+// software list: feature slot "3k"): the Super Expander's 3 KB at $0400.
+// And the games that read the paddles all the time but are played with a
+// stick unless paddles are plugged in (vicpad.h): Omega Race, Star Post.
+static void by_crc(const uint8_t *p, uint32_t n, vicload_t *out) {
+    const uint32_t crc = arc_crc32(0, p, n);
+    if (crc == 0xc576ba40u) vic20_ram3k = true;
+    if (crc == 0x59581bf3u || crc == 0x34e894f9u) out->stick_first = true;
 }
 
 // one file (or a zip's entry) by its extension; false: not one of ours
 static bool place(const char *ext, const uint8_t *p, uint32_t n, bool mame_fill, vicload_t *out) {
-    if (n <= 0x4000) cart_ram(p, n);
+    if (n <= 0x4000) by_crc(p, n, out);
     const bool small = n == 0x1000 || n == 0x800;
     if (!strcmp(ext, "20") || !strcmp(ext, "40") || !strcmp(ext, "60")) {
         const int b = ext[0] == '2' ? VIC20_BLK1 : ext[0] == '4' ? VIC20_BLK2 : VIC20_BLK3;

@@ -311,7 +311,8 @@ b2b_fails() {
 #   card "MS-DOS FAT32:MBRSPUD:fat32" "$out/game.rom=/GAMES/GAME.ROM"
 # The VIC-20 needs its BIOS, which the kit can't include: VIC20_BIOS=FILE
 # (MAME's vic20.zip, No-Intro's BIOS zip) for the runs that start it, and
-# VIC20_GAME=FILE (a game's zip of yours) for the one that plays a game.
+# VIC20_GAME=FILE (a game's zip of yours) for the one that plays a game,
+# VIC20_PADDLES=FILE (a paddle game's: Pinball Spectacular) for the paddles.
 # Without them, those runs are left out and say so. The program run makes
 # its own BASIC program, and the no-BIOS run needs nothing.
 vic20_build="--src ../lib/nescv/nescv.c --src ../lib/arcade/arcroms.c --src ../lib/scalen/scalen.c --define NESCV_FAST_KEYS --define NESCV_MEMO_BITS=10"
@@ -355,6 +356,19 @@ if wanted vic20-game; then
             run vic20-game "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L' 'psg .*[9BDF][0-9A-E]( |$)' 'back to the menu'
     else
         echo "vic20-game"; echo "  (left out: VIC20_BIOS and VIC20_GAME aren't both files)"
+    fi
+fi
+if wanted vic20-paddles; then
+    if [ -f "${VIC20_BIOS:-}" ] && [ -f "${VIC20_PADDLES:-}" ]; then
+        card "MS-DOS FAT32:MBRSPUD:fat32" "$VIC20_BIOS=/BIOS/VIC20.ZIP" "$VIC20_PADDLES=/VIC-20/PADDLES.ZIP"
+        # keypad 1 (F1) twice starts it; the game reads the pots: paddles (the note's P). Paddle 1
+        # turned right on the stick, its fire, then the mouse and a pad's stick; paddle 2 on
+        # controller 2. Then both fires and # (the stick by hand), and both again (paddles)
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fat32.cdr PC_OPEN="/VIC-20/PADDLES.ZIP" PC_END=22000 PC_SCRIPT="12000:key=1 12200:key= 13000:key=1 13200:key= 14000:joy=right 14600:joy= 14700:snap=right 14800:joy=fire 14900:joy= 15000:mouse=-300,0,0 15100:snap=mouse 15200:mouse=0,0,1 15300:mouse=0,0,0 15400:pad= 15500:lstick=1800,0 15700:snap=stick 15800:lstick=0,0 16000:joy2=left 16500:joy2=fire 16600:joy2= 17500:joy=fire+fire2 17600:key=# 17700:key= 17800:joy= 18000:snap=stick-mode 19500:joy=fire+fire2 19600:key=# 19700:key= 19800:joy= 21800:snap=paddles" \
+            run vic20-paddles "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L.* P"' 'note "VIC20 [56][0-9]/s 0L[^P]*"$' 'back to the menu, its bottom line "VIC20 .* P"'
+    else
+        echo "vic20-paddles"; echo "  (left out: VIC20_BIOS and VIC20_PADDLES aren't both files)"
     fi
 fi
 # ---- the examples ----

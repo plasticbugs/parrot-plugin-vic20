@@ -26,6 +26,8 @@ const uint32_t vic_palette[16] = {
 };
 
 uint8_t vic_pen[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+uint8_t vic_pot[2] = {0xff, 0xff};
+uint32_t vic_pot_reads;
 
 static sched_time_t s_scan, s_apc;
 
@@ -221,7 +223,9 @@ uint8_t VIC_HOT vic_read(int offset) {
         drawlines(vic.lastline, r);
         return (uint8_t)((r / 2) & 0xff);
     }
-    case 8: case 9: return 0xff;        // the pots: a joystick has none
+    case 8: case 9:                     // the pots: m_read_potx, m_read_poty
+        vic_pot_reads++;
+        return vic_pot[offset - 8];
     default: return vic.reg[offset];
     }
 }

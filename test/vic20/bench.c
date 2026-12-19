@@ -10,10 +10,14 @@
 //   tools/armcount/build.sh /tmp/vic20bench.elf test/vic20/bench.c src/vic20.c src/vicload.c \
 //       src/vicsound.c src/vicpic.c lib/arcade/arcroms.c lib/scalen/scalen.c sdk/firmware/revc/sdk/swzip.c \
 //       --hot lib/nescv/nescv.c src/via6522.c src/vic6560.c src/vicview.c \
-//       -- -Os -Isrc -DNESCV_FAST_KEYS -DNESCV_MEMO_BITS=10
+//       -- -Os -Isrc -DNESCV_FAST_KEYS -DNESCV_MEMO_BITS=10 -DCVF_CTRL2
 //   ~/armcount-venv/bin/python3 tools/armcount/armcount.py /tmp/vic20bench.elf \
 //       --load bench_bios=vic20.zip --load bench_game="Gorf (Japan, USA).zip" \
 //       --lists 3600 --from 2 --print pictures --print bands --print cut
+//
+// src/main.c starts a VIC-20 frame only once the console has taken the
+// last list, so any list over its 16.77 ms is run again: count those with
+// --each. armcount's "late" lets the SDK hold one more list, as 0.1.0 did.
 //
 // On the Mac (tools/armcount/host.sh, the same files), BENCH_DATA=vic20.zip
 // and BENCH_GAME=game.zip: it prints the lists' time on this computer and

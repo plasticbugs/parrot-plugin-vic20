@@ -19,7 +19,8 @@ set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUIL
 
 add_executable(vic_20 src/main.c src/vic20.c src/via6522.c src/vic6560.c src/vicload.c src/vicsound.c
                src/vicview.c src/vicpic.c)
-parrotcart_frames(vic_20)           # a whole picture every TV frame: the frame kernel
+# a whole picture every TV frame: the frame kernel, reading controller 2 too (paddle 2)
+parrotcart_frames(vic_20 CONTROLLER2)
 
 # the kit's libraries: the picture encoder (LGPL-2.1), the ROMs by CRC-32,
 # the squeeze for a tall picture, and zips
@@ -42,11 +43,11 @@ target_include_directories(vic_20 PRIVATE src)
 #   CARD                          the card: files and saves (a plugin with
 #                                 OPENS needs it to read its file)
 # To add one later, add its word here and its code to src/main.c.
-cvcart_features(vic_20 PADS KEYBOARD CARD)
+cvcart_features(vic_20 PADS KEYBOARD MOUSE CARD)
 
 # The plugin (docs/plugin-rules.md): the ID is yours for good; the version
 # is the release's tag without its v.
-cvcart_plugin(vic_20 ID parrotcart.vic20 NAME "VIC-20" VERSION 0.1.0 BY "Parrot Cart"
+cvcart_plugin(vic_20 ID parrotcart.vic20 NAME "VIC-20" VERSION 0.1.1 BY "Parrot Cart"
               ICON src/icon.txt README CART-README.md FILE VIC20.CVP
               HOME /VIC-20 OPENS .zip .a0 .b0 .20 .40 .60 .70 .prg FILE_ICON src/file_icon.txt)
 # a change to an icon alone makes the .CVP again

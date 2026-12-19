@@ -6,6 +6,7 @@
 //
 //   model -bios vic20.zip -cart "Game (USA).zip" -frames 1800 -dump out/model.dump \
 //         -pix out/model.pix -pixevery 60 -script script.txt -taps out/model.taps [-mamefill]
+//         [-paddles [-potrev]]  (MAME's -joy1 pad: script inputs POTX, POTY and PADB, vic20pad.desc's)
 //
 // -bios: a zip or a ROM, again for more (found by CRC-32, as on the cart).
 // -cart: the game's file, as the menu would give it. -mamefill: a block
@@ -23,6 +24,7 @@
 #include "mame_compare.h"
 #include "vic20.h"
 #include "vicload.h"
+#include "vicpad.h"
 #include "vicview.h"
 #include "tms9918_rgb.h"
 
@@ -76,7 +78,7 @@ static void take_picture(uint32_t *dst) {
 int main(int argc, char **argv) {
     const char *bios[8], *cart = NULL, *dump_path = NULL, *pix_path = NULL, *script_path = NULL, *taps_path = NULL,
                *view_path = NULL;
-    int nbios = 0, mame_fill = 0, do_type = 0;
+    int nbios = 0, mame_fill = 0, do_type = 0, paddles = 0, potrev = 0, potset = -1, potranges = 0, do_auto = 0;
     uint32_t frames = 600;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-bios") && i + 1 < argc && nbios < 8) bios[nbios++] = argv[++i];
@@ -91,6 +93,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-view") && i + 1 < argc) view_path = argv[++i];
         else if (!strcmp(argv[i], "-mamefill")) mame_fill = 1;
         else if (!strcmp(argv[i], "-type")) do_type = 1;
+        else if (!strcmp(argv[i], "-paddles")) paddles = 1;      // MAME's -joy1 pad: POTX, POTY, PADB
+        else if (!strcmp(argv[i], "-potrev")) potrev = 1;        // (a POTX/POTY value as 255 - it)
+        else if (!strcmp(argv[i], "-pot") && i + 1 < argc) potset = atoi(argv[++i]);   // both pots held at this
+        else if (!strcmp(argv[i], "-potranges")) potranges = 1;  // the frames that read the pots, as ranges
+        else if (!strcmp(argv[i], "-auto")) do_auto = 1;   // say when the plugin's automatic mode would take paddles
         else {
             fprintf(stderr, "model: what is %s?\n", argv[i]);
             return 2;
@@ -147,7 +154,11 @@ int main(int argc, char **argv) {
     vicview_init(&view);
     if (pix_path) mc_pix_rot(pix_path, 0, 0, 0);
     vic20_vic_tap = tap;
+    // MAME's paddles: both knobs at their default, 0x80, as read through PORT_REVERSE
+    if (paddles) vic_pot[0] = vic_pot[1] = (uint8_t)(potrev ? 0x7f : 0x80);
+    if (potset >= 0) vic_pot[0] = vic_pot[1] = (uint8_t)potset;
     vic20_power_on();
+    uint32_t pot_first = 0, pot_frames = 0, pot_seen = 0, pot_run = 0, pot_best = 0, pot_last = 0;
     clock_t t0 = clock();
     for (uint32_t n = 1; n <= frames; n++) {
         vic20_run_frame();
@@ -162,9 +173,26 @@ int main(int argc, char **argv) {
             const mc_event_t *e = &script.ev[i];
             if (e->frame != n) continue;
             if (!strcmp(e->name, "JOY")) vic20_joy = (uint8_t)~mc_apply((uint8_t)~vic20_joy, 0x2f, e->value);
+            else if (!strcmp(e->name, "POTX") || !strcmp(e->name, "POTY"))
+                vic_pot[e->name[3] == 'Y'] = (uint8_t)(potrev ? 255 - (e->value & 0xff) : e->value & 0xff);
+            else if (!strcmp(e->name, "PADB")) vic20_joy = (uint8_t)~mc_apply((uint8_t)~vic20_joy, 0x0c, e->value);
             else if (!strncmp(e->name, ":COL", 4) && e->name[4] >= '0' && e->name[4] <= '7')
                 vic20_keys[e->name[4] - '0'] = (uint8_t)~e->value;
             else if (!strcmp(e->name, ":RESTORE")) vic20_restore(e->value & 1);
+        }
+        if (do_auto && !v.stick_first) {
+            static vicpad_auto_t a;
+            const bool was = a.on;
+            if (vicpad_auto(&a, vic_pot_reads) != was) fprintf(stderr, "auto: %s at frame %u\n", a.on ? "paddles" : "the stick", (unsigned)n);
+        }
+        if (vic_pot_reads != pot_seen) {
+            if (!pot_first) pot_first = n;
+            pot_frames++;
+            pot_seen = vic_pot_reads;
+            if (potranges && pot_last && pot_last != n - 1) fprintf(stderr, "pots %u-%u\n", (unsigned)(pot_last - pot_run + 1), (unsigned)pot_last);
+            pot_run = pot_last == n - 1 ? pot_run + 1 : 1;
+            if (pot_run > pot_best) pot_best = pot_run;
+            pot_last = n;
         }
         if (do_type && n == VICLOAD_TYPE_FRAME && (v.prg || v.type[0])) vicload_inject(&v);
         if (dump_out) {
@@ -190,6 +218,9 @@ int main(int argc, char **argv) {
     }
     const double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
     fprintf(stderr, "model: %u frames in %.2f s (%.1fx real time)\n", frames, secs, secs > 0 ? frames / 60.0 / secs : 0);
+    if (pot_frames)
+        fprintf(stderr, "model: the pots read %u times, in %u frames, first in frame %u, last %u, %u frames running at most\n",
+                (unsigned)vic_pot_reads, (unsigned)pot_frames, (unsigned)pot_first, (unsigned)pot_last, (unsigned)pot_best);
     if (dump_out) fclose(dump_out);
     if (pix_out) fclose(pix_out);
     if (taps_out) fclose(taps_out);

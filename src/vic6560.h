@@ -47,6 +47,12 @@ extern const uint32_t vic_palette[16];  // 0xRRGGBB (MAME's PALETTE_MOS, VICE's)
 // (MAME's pens, for the comparisons), or the console's colour (the cart,
 // so the picture goes to lib/nescv as it is). Set before vic_reset().
 extern uint8_t vic_pen[16];
+// POT X and POT Y ($9008, $9009): what the control port gives them, as
+// MAME's read_pot_x/y (a joystick, or nothing: $FF; paddles: their knobs),
+// and how many times the CPU has read either (the plugin's way to see a
+// game that wants paddles)
+extern uint8_t vic_pot[2];
+extern uint32_t vic_pot_reads;
 
 // device_start, at time 0: the screen's scan period (frame / 261) and the clock
 void vic_start(sched_time_t scan_period, uint32_t clock);

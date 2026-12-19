@@ -1,0 +1,23 @@
+# The VIC-20 with paddles against MAME 0.288's vic20 -joy1 pad, for tools/mame-compare:
+# what test/vic20/model.c writes each frame, in the same order.
+system vic20
+magic VCFR
+fps 60
+screen :screen
+range "ram0" :ue10 program 0x0000 0x03ff
+range "ram4" :ue10 program 0x1000 0x1fff
+range "color" :ue10 program 0x9400 0x97ff
+regs "cpu" :ue10 PC:2 A:1 X:1 Y:1 P:1 SP:2
+item "vicreg" :ub7 m_reg 0 15
+item "lastline" :ub7 m_lastline 0 0 4
+item "lastdata" :ub7 m_last_data 0 0
+item "via1ifr" :uab3 m_ifr 0 0
+item "via1ier" :uab3 m_ier 0 0
+item "via2ifr" :uab1 m_ifr 0 0
+item "via2ier" :uab1 m_ier 0 0
+# with MAME's paddles in the control port (-joy1 pad): their fires (04 the second's, on the
+# joystick's left line; 08 the first's, on its right) and their knobs
+input PADB :joy1:pad:JOY 04 08
+input POTX :joy1:pad:POTX ff
+input POTY :joy1:pad:POTY ff
+tap VIC :ue10 program 0x9000 0x900f
