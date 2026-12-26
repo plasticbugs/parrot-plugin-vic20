@@ -314,7 +314,8 @@ b2b_fails() {
 # VIC20_GAME=FILE (a game's zip of yours) for the one that plays a game,
 # VIC20_PADDLES=FILE (a paddle game's: Pinball Spectacular) for the paddles.
 # Without them, those runs are left out and say so. The program run makes
-# its own BASIC program, and the no-BIOS run needs nothing.
+# its own BASIC program, the parts run its own cartridge, and the no-BIOS
+# and layouts runs need nothing.
 vic20_build="--src ../lib/nescv/nescv.c --src ../lib/arcade/arcroms.c --src ../lib/scalen/scalen.c --define NESCV_FAST_KEYS --define NESCV_MEMO_BITS=10"
 if wanted vic20-nobios; then
     card "MS-DOS FAT32:MBRSPUD:fat32" /BIOS /VIC-20
@@ -345,6 +346,51 @@ open(sys.argv[1], "wb").write(p)' "$out/parrot.prg"
             run vic20-prg "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L' 'back to the menu'
     else
         echo "vic20-prg"; echo "  (left out: VIC20_BIOS isn't a file)"
+    fi
+fi
+# a cartridge as files of every kind, through the loader (the Mac model: no BIOS, no ROMs)
+if wanted vic20-layouts; then
+    echo "vic20-layouts"
+    if "$kit/test/vic20/mk.sh" && python3 -I "$kit/test/vic20/layouts.py" "$kit/build-mac/vic20model" >"$out/layouts.txt" 2>&1; then
+        echo "  $(tail -1 "$out/layouts.txt")"
+    else echo "  FAIL:"; grep -A1 FAIL "$out/layouts.txt" | sed 's/^/  /'; status=1; fi
+fi
+# a 16K cartridge of our own, as one file, and as two (each opened) from a
+# folder with others in it: the same picture. And with two files that could be its first half
+if wanted vic20-parts; then
+    if [ -f "${VIC20_BIOS:-}" ]; then
+        # $A000: starts, and jumps to $6000, which sets the VIC-20 up and prints
+        python3 -I -c 'import sys
+o = sys.argv[1]
+hi = (bytes([0x09, 0xa0, 0x09, 0xa0]) + b"A0\xc3\xc2\xcd" + bytes([0x4c, 0x00, 0x60])).ljust(0x2000, b"\0")
+code = bytes([0x20, 0x8d, 0xfd, 0x20, 0x52, 0xfd, 0x20, 0xf9, 0xfd, 0x20, 0x18, 0xe5, 0x58, 0xa2, 0x00,
+              0xbd, 0x40, 0x60, 0xf0, 0x06, 0x20, 0xd2, 0xff, 0xe8, 0xd0, 0xf5, 0x4c, 0x1a, 0x60])
+lo = (code.ljust(0x40, b"\0") + b"BOTH HALVES ARE HERE\0").ljust(0x2000, b"\0")
+for name, data in (("one.60", lo + hi), ("lo.prg", b"\0\x60" + lo), ("hi.prg", b"\0\xa0" + hi)):
+    open(f"{o}/{name}", "wb").write(data)' "$out"
+        card "MS-DOS FAT32:MBRSPUD:parts" "$VIC20_BIOS=/BIOS/VIC20.ZIP" "$out/one.60=/VIC-20/One.60" \
+            "$out/lo.prg=/VIC-20/Halves-6000.prg" "$out/hi.prg=/VIC-20/Halves-a000.prg" "$out/hi.prg=/VIC-20/Others-a000.prg" \
+            "$out/lo.prg=/VIC-20/Which-6000-NTSC.prg" "$out/lo.prg=/VIC-20/Which-6000-PAL.prg" "$out/hi.prg=/VIC-20/Which-a000.prg" \
+            "$out/lo.prg=/VIC-20/Lone Half With a Long Name-6000.prg"
+        for p in "one One.60" "first Halves-6000.prg" "second Halves-a000.prg" "ntsc Which-6000-NTSC.prg"; do
+            # shellcheck disable=SC2086
+            PC_CARD=$out/card-parts.cdr PC_OPEN="/VIC-20/${p#* }" PC_END=6000 \
+                run "vic20-parts-${p%% *}" "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L' 'back to the menu'
+            cmp -s "$out/vic20-parts-one/screen.png" "$out/vic20-parts-${p%% *}/screen.png" ||
+                { echo "  FAIL: not the picture One.60 gives"; status=1; }
+        done
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-parts.cdr PC_OPEN="/VIC-20/Which-a000.prg" PC_END=2500 \
+            run vic20-parts-which "$kit/src" $vic20_build 'note "VIC-20: which other half\?"' 'back to the menu'
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-parts.cdr PC_OPEN="/VIC-20/Lone Half With a Long Name-6000.prg" PC_END=3500 \
+            run vic20-parts-missing "$kit/src" $vic20_build 'note "VIC-20: its other half is gone' '!note "VIC20' 'back to the menu'
+        # and a fire button starts it by itself (it could be a program, Vicmon-6000.prg): the VIC-20 at READY
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-parts.cdr PC_OPEN="/VIC-20/Lone Half With a Long Name-6000.prg" PC_END=9000 PC_SCRIPT="3500:joy=fire 3700:joy=" \
+            run vic20-parts-anyway "$kit/src" $vic20_build 'note "VIC-20: its other half is gone' 'note "VIC20 [56][0-9]/s 0L' 'back to the menu'
+    else
+        echo "vic20-parts"; echo "  (left out: VIC20_BIOS isn't a file)"
     fi
 fi
 if wanted vic20-game; then

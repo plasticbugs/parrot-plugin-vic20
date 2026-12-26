@@ -73,14 +73,16 @@ static void text_band(int r, uint8_t fg, uint8_t bg) {
         }
 }
 
-// Shows the page's lines (NULL ends them) and the note, and waits for RESET
-static void __attribute__((noreturn)) stop(const char *note, const char *const *lines) {
+// Shows the page's lines (NULL ends them) and the note, and waits for RESET,
+// or, if go says what it does, a fire button
+static void show(const char *note, const char *const *lines, const char *go) {
     cvf_note(note);
     memset(page, 0, sizeof page);
     for (int i = 0; lines[i] && i < 18; i++) snprintf(page[3 + i], sizeof page[0], "%s", lines[i]);
+    if (go) snprintf(page[21], sizeof page[0], "FIRE:  %s", go);
     snprintf(page[22], sizeof page[0], "RESET: BACK TO THE MENU");
     static const uint8_t quiet[] = {0x9f, 0xbf, 0xdf, 0xff};
-    bool shown = false, pending = false;
+    bool shown = false, pending = false, up = false;    // (up: no fire button held from the menu)
     size_t len = 0;
     uint32_t seen = cvf_frames();
     for (;;) {
@@ -96,12 +98,36 @@ static void __attribute__((noreturn)) stop(const char *note, const char *const *
             nescv_band_done(&enc, 1, 4);
             shown = true;
         }
+        uint8_t joy, fire, key;
+        cvf_input(&joy, &fire, &key);
+        if (!(~fire & 3)) up = true;
+        else if (go && shown && up) return;
         len = nescv_tv_frame(&enc, quiet, sizeof quiet, list);
         pending = true;
     }
 }
 
+static void __attribute__((noreturn)) stop(const char *note, const char *const *lines) {
+    show(note, lines, NULL);
+    __builtin_unreachable();
+}
+
 // ---- the card: the game's file, then the BIOS ------------------------------------------
+// The file fs_open() opened, size bytes of it, into buf
+static void read_file(uint8_t *buf, uint32_t size) {
+    static uint8_t sec[512];
+    for (uint32_t at = 0; at < size; at += 512) {
+        const uint32_t lba = fs_lba(&fs, at / 512);
+        if (!lba || !cvsd_read(lba, sec)) {
+            static const char *const l[] = {"THE CARD DIDN'T READ.", NULL};
+            stop("VIC-20: the card didn't read", l);
+        }
+        const uint32_t n = size - at < 512 ? size - at : 512;
+        memcpy(buf + at, sec, n);
+        tick();
+    }
+}
+
 // The file the menu opened the plugin with, into buf: its size, or 0 for
 // none (started from the Plugins page: the VIC-20 starts with BASIC)
 static uint32_t read_game(uint8_t *buf, uint32_t max, const char **name) {
@@ -126,18 +152,69 @@ static uint32_t read_game(uint8_t *buf, uint32_t max, const char **name) {
         static const char *const l[] = {"THE FILE IS TOO BIG FOR A", "VIC-20 CARTRIDGE OR PROGRAM.", NULL};
         stop("VIC-20: the file is too big", l);
     }
-    static uint8_t sec[512];
-    for (uint32_t at = 0; at < file.size; at += 512) {
-        const uint32_t lba = fs_lba(&fs, at / 512);
-        if (!lba || !cvsd_read(lba, sec)) {
-            static const char *const l[] = {"THE CARD DIDN'T READ.", NULL};
-            stop("VIC-20: the card didn't read", l);
-        }
-        const uint32_t n = file.size - at < 512 ? file.size - at : 512;
-        memcpy(buf + at, sec, n);
-        tick();
-    }
+    read_file(buf, file.size);
     return file.size;
+}
+
+// The file opened (size bytes in buf) is one part of a cartridge: the others
+// from its folder, by their names (vicload.h), each into buf after it, and
+// all of them into the expansion port. false: it's on its own.
+#define PART_ROOM 0x2200                // a part's room in buf
+#define NAMES_AT (VICLOAD_PLACES * PART_ROOM)   // then the parts' names, and the folder's
+_Static_assert(sizeof vic_bitmap >= NAMES_AT + (VICLOAD_PLACES + 1) * FS_LNAME, "the picture's buffer holds every part");
+static bool read_parts(uint8_t *buf, const char *name, uint32_t size) {
+    static fs_file_t part[VICLOAD_PLACES];
+    char (*const names)[FS_LNAME] = (char (*)[FS_LNAME])(buf + NAMES_AT);
+    char *const folder = names[VICLOAD_PLACES];
+    uint8_t exact[VICLOAD_PLACES] = {0}, near[VICLOAD_PLACES] = {0};
+    const char *const path = cvf_launch()->path;
+    memcpy(folder, path, (size_t)(name - path));    // (up to its last /)
+    folder[name - path] = 0;
+    if (fs_dir_open_path(&fs, &fs.dir, folder) != FS_OK) return false;
+    fs_file_t e;
+    while (fs_dir_next(&fs, &fs.dir, &e) > 0) {
+        tick();
+        int at;
+        const int like = e.is_dir || e.size > VICLOAD_PART_MAX ? 0 : vicload_other(name, fs.dir.lname, &at);
+        if (!like || (like == 1 && exact[at])) continue;
+        if (like == 2) exact[at] = 1;
+        else if (near[at] < 2) near[at]++;
+        part[at] = e;
+        strcpy(names[at], fs.dir.lname);
+    }
+    vicload_file_t f[VICLOAD_PLACES] = {{name, buf, size}};
+    int nf = 1;
+    for (int i = 0; i < VICLOAD_PLACES; i++) {
+        if (!exact[i] && !near[i]) continue;
+        if (!exact[i] && near[i] > 1) {
+            static const char *const l[] = {"THIS IS ONE HALF OF A CARTRIDGE.", "MORE THAN ONE FILE IN THE FOLDER",
+                                            "COULD BE ITS OTHER HALF. OPEN", "THAT ONE, OR KEEP ONLY ONE.", NULL};
+            stop("VIC-20: which other half?", l);
+        }
+        uint8_t *const at = buf + nf * PART_ROOM;
+        if (fs_open(&fs, &part[i]) != FS_OK) {
+            static const char *const l[] = {"THE CARTRIDGE'S OTHER HALF", "WON'T OPEN.", NULL};
+            stop("VIC-20: the other half won't open", l);
+        }
+        read_file(at, (uint32_t)part[i].size);
+        f[nf++] = (vicload_file_t){names[i], at, (uint32_t)part[i].size};
+    }
+    if (nf > 1) return vicload_parts(f, nf, false, &load);
+    // nothing with its name: say which file is needed. (A program can have an
+    // address in its name too, Vicmon-6000.prg: a fire button starts it.)
+    char *const want = names[0], line[3][33];
+    const int half = vicload_missing(name, buf, size, want, FS_LNAME);
+    if (!half) return false;
+    size_t at = 0;
+    for (int i = 0; i < 3; i++) {
+        snprintf(line[i], sizeof line[i], "%s", want + at);
+        at += strlen(line[i]);
+    }
+    const char *const l[] = {"THIS LOOKS LIKE HALF OF A GAME.", "THE OTHER HALF HAS TO BE IN THE", "SAME FOLDER, WITH THIS NAME:", "",
+                             line[0], line[1], line[2], half == 2 ? "(OR 2000 IN PLACE OF 6000)" : NULL, NULL};
+    show("VIC-20: its other half is gone", l, "START IT ANYWAY");
+    cvf_note("VIC-20");
+    return false;
 }
 
 static void read_bios(uint8_t *buf, uint32_t max) {
@@ -408,10 +485,10 @@ int main(void) {
     const char *name;
     const uint32_t size = read_game(scratch, sizeof vic_bitmap, &name);
     memset(&load, 0, sizeof load);
-    if (size) {
+    if (size && !(vicload_is_part(name, scratch, size) && read_parts(scratch, name, size))) {
         vicload(name, scratch, size, vicload_prg, VICLOAD_SCRATCH, false, &load);
         if (load.error) {
-            const char *const l[] = {load.error, NULL};
+            const char *const l[] = {load.error, load.why[0] ? "" : NULL, load.why[0], load.why[1], load.why[2], NULL};
             static char note[80];               // (cvf_note keeps 32: cut there, so GCC sees no truncation)
             snprintf(note, sizeof note, "VIC-20: %s", load.error);
             stop(note, l);

@@ -9,12 +9,15 @@
 //         [-paddles [-potrev]]  (MAME's -joy1 pad: script inputs POTX, POTY and PADB, vic20pad.desc's)
 //
 // -bios: a zip or a ROM, again for more (found by CRC-32, as on the cart).
-// -cart: the game's file, as the menu would give it. -mamefill: a block
+// -cart: the game's file, as the menu would give it; one part of a cartridge
+// takes the others from its folder, as src/main.c does.
+// -blocks: say what went where in the expansion port, and stop. -mamefill: a block
 // smaller than 8 KB is 0 after its end, as MAME's software list loads it.
 // -type: type the file's SYS or RUN at frame 180, as the plugin does.
 // -view FILE.pix: the console's picture too (vicview.c: the window and the
 // TMS9918's colours, before lib/nescv picks two colours a run), at the
 // same frames as -pix.
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +46,55 @@ static uint8_t *slurp(const char *path, uint32_t *n) {
     fclose(f);
     *n = (uint32_t)len;
     return p;
+}
+
+// src/main.c's read_parts(), on this computer: 1 loaded, 0 it's on its own,
+// -1 more than one file could be another part
+static int load_parts(const char *path, const uint8_t *file, uint32_t size, bool mame_fill, vicload_t *v) {
+    const char *slash = strrchr(path, '/'), *name = slash ? slash + 1 : path;
+    if (!vicload_is_part(name, file, size)) return 0;
+    char folder[1024], names[VICLOAD_PLACES][256];
+    snprintf(folder, sizeof folder, "%.*s", slash ? (int)(slash - path) : 1, slash ? path : ".");
+    uint8_t exact[VICLOAD_PLACES] = {0}, near[VICLOAD_PLACES] = {0};
+    DIR *d = opendir(folder);
+    if (!d) return 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        int at;
+        const int like = vicload_other(name, e->d_name, &at);
+        if (!like || (like == 1 && exact[at])) continue;
+        if (like == 2) exact[at] = 1;
+        else if (near[at] < 2) near[at]++;
+        snprintf(names[at], sizeof names[at], "%s", e->d_name);
+    }
+    closedir(d);
+    vicload_file_t f[VICLOAD_PLACES] = {{name, file, size}};
+    int nf = 1;
+    for (int i = 0; i < VICLOAD_PLACES; i++) {
+        if (!exact[i] && !near[i]) continue;
+        if (!exact[i] && near[i] > 1) return -1;
+        char p[1300];
+        snprintf(p, sizeof p, "%s/%s", folder, names[i]);
+        f[nf].name = names[i];
+        f[nf].data = slurp(p, &f[nf].size);
+        if (f[nf].data && f[nf].size <= VICLOAD_PART_MAX) nf++;
+    }
+    if (nf > 1) return vicload_parts(f, nf, mame_fill, v);
+    char want[256];
+    const int half = vicload_missing(name, file, size, want, sizeof want);
+    if (half) printf("needs %s%s, or: ", want, half == 2 ? " (or 2000)" : "");
+    return 0;
+}
+
+static void say_blocks(const vicload_t *v) {
+    static const char *const at[VIC20_BLKS] = {"2000", "4000", "6000", "a000"};
+    for (int b = 0; b < VIC20_BLKS; b++)
+        if (vic20_blk_kind[b] == VIC20_ROM) printf("%s=%08x ", at[b], (unsigned)arc_crc32(0, vic20_blk[b], 0x2000));
+        else if (vic20_blk_kind[b] == VIC20_RAM) printf("%s=ram ", at[b]);
+    if (vic20_ram3k) printf("0400=ram ");
+    if (v->prg) printf("program=%04x+%04x:%08x ", v->prg_load, v->prg_len, (unsigned)arc_crc32(0, vicload_prg, v->prg_len));
+    if (v->stick_first) printf("stick ");
+    if (v->type[0]) printf("type=%.*s", (int)strcspn(v->type, "\r"), v->type);
+    printf("\n");
 }
 
 static FILE *dump_out, *pix_out, *taps_out, *view_out;
@@ -78,7 +130,7 @@ static void take_picture(uint32_t *dst) {
 int main(int argc, char **argv) {
     const char *bios[8], *cart = NULL, *dump_path = NULL, *pix_path = NULL, *script_path = NULL, *taps_path = NULL,
                *view_path = NULL;
-    int nbios = 0, mame_fill = 0, do_type = 0, paddles = 0, potrev = 0, potset = -1, potranges = 0, do_auto = 0;
+    int nbios = 0, mame_fill = 0, do_type = 0, paddles = 0, potrev = 0, potset = -1, potranges = 0, do_auto = 0, blocks = 0;
     uint32_t frames = 600;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-bios") && i + 1 < argc && nbios < 8) bios[nbios++] = argv[++i];
@@ -93,6 +145,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-view") && i + 1 < argc) view_path = argv[++i];
         else if (!strcmp(argv[i], "-mamefill")) mame_fill = 1;
         else if (!strcmp(argv[i], "-type")) do_type = 1;
+        else if (!strcmp(argv[i], "-blocks")) blocks = 1;
         else if (!strcmp(argv[i], "-paddles")) paddles = 1;      // MAME's -joy1 pad: POTX, POTY, PADB
         else if (!strcmp(argv[i], "-potrev")) potrev = 1;        // (a POTX/POTY value as 255 - it)
         else if (!strcmp(argv[i], "-pot") && i + 1 < argc) potset = atoi(argv[++i]);   // both pots held at this
@@ -103,12 +156,38 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    vicload_t v;
+    memset(&v, 0, sizeof v);
+    static uint8_t buf[0x10000];
+    if (cart) {
+        uint32_t n;
+        uint8_t *p = slurp(cart, &n);
+        if (!p) {
+            perror(cart);
+            return 2;
+        }
+        const int parts = load_parts(cart, p, n, mame_fill != 0, &v);
+        if (parts < 0) v.error = "WHICH OTHER HALF?";
+        else if (!parts) {
+            const char *slash = strrchr(cart, '/');
+            vicload(slash ? slash + 1 : cart, p, n, vicload_prg, VICLOAD_SCRATCH, mame_fill != 0, &v);
+        }
+        free(p);
+        if (v.error) {
+            fprintf(blocks ? stdout : stderr, "model: %s: %s%s%s%s%s%s%s\n", cart, v.error, v.why[0] ? " / " : "", v.why[0] ? v.why[0] : "",
+                    v.why[1] ? " " : "", v.why[1] ? v.why[1] : "", v.why[2] ? " " : "", v.why[2] ? v.why[2] : "");
+            return blocks ? 0 : 2;
+        }
+    }
+    if (blocks) {
+        say_blocks(&v);
+        return 0;
+    }
     // the ROMs, by CRC-32, from any of the files
     static const struct { uint32_t size, crc; } want[] = {{0x2000, 0xdb4c43c1}, {0x2000, 0xe5e7c174}, {0x1000, 0x83e032a6}};
     arc_rom_t roms[3] = {{"901486-01.ue11", want[0].size, want[0].crc, vic20_basic},
                          {"901486-06.ue12", want[1].size, want[1].crc, vic20_kernal},
                          {"901460-03.ud7", want[2].size, want[2].crc, vic20_charom}};
-    static uint8_t buf[0x10000];
     uint32_t found = 0;
     for (int i = 0; i < nbios; i++) {
         uint32_t n;
@@ -125,22 +204,6 @@ int main(int argc, char **argv) {
         arc_roms_missing(roms, 3, found, &first);
         fprintf(stderr, "model: no %s in the -bios files\n", first);
         return 2;
-    }
-    vicload_t v;
-    memset(&v, 0, sizeof v);
-    if (cart) {
-        uint32_t n;
-        uint8_t *p = slurp(cart, &n);
-        if (!p) {
-            perror(cart);
-            return 2;
-        }
-        vicload(cart, p, n, buf, sizeof buf, mame_fill != 0, &v);
-        free(p);
-        if (v.error) {
-            fprintf(stderr, "model: %s: %s\n", cart, v.error);
-            return 2;
-        }
     }
     mc_script_t script;
     if (mc_script_load(script_path, &script) != 0) {

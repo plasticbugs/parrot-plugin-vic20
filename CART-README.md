@@ -27,7 +27,9 @@ Commodore VIC-20 cartridges and programs on the ColecoVision. Started from the P
 
 - The VIC-20's BIOS in `/BIOS` on the card: MAME's `vic20.zip`, No-Intro's `[BIOS] Commodore VIC-20 (USA).zip`, or the three ROMs, BASIC (901486-01), the NTSC KERNAL (901486-06) and the characters (901460-03). It knows them by what's in them, so their names don't matter.
 - Games go in `/VIC-20`. It opens No-Intro's zips and the `.a0`, `.b0`, `.20`, `.40`, `.60` and `.70` cartridge files, named for where they go, and `.prg` programs.
-- A program that loads below $2000 is put in memory once the VIC-20 has started and RUN is typed for it, with 3K or 24K of RAM added if its address asks for it. For a cartridge with "(SYS nnnnn)" in its name, the SYS is typed.
+- A 16K cartridge can be one file or two. Two files, like `Moon Patrol-6000.prg` and `Moon Patrol-a000.prg`, or `NAME.60` and `NAME.a0`, go in the same folder with the same name except for the address. Open either one and both load. If the other half isn't there, the screen says which file it needs. A fire button starts the file by itself, for a program like `Vicmon-6000.prg`.
+- A 16K file has to be named `.20`, `.40` or `.60` for where its first half goes, or be a `.prg` with its load address. A 16K `.a0`, `.bin` or `.rom` file doesn't say where it goes, so it won't load.
+- A program that loads below $2000 is put in memory once the VIC-20 has started and RUN is typed for it, with 3K or 24K of RAM added if its address asks for it. For a cartridge with "(SYS nnnnn)" in its name, the SYS is typed, and for the five Scott Adams adventures whatever their names are.
 - For game pads, a mouse and a keyboard, a powered USB hub between them and the cart.
 
 ## How it differs from a VIC-20
