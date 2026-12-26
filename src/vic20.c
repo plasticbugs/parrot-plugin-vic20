@@ -13,6 +13,8 @@
 
 #include <string.h>
 
+#include "megacart.h"
+
 #if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
 #define VIC20_HOT __attribute__((section(".time_critical.vic20")))
 #else
@@ -72,6 +74,9 @@ static void __attribute__((noinline)) VIC20_HOT slow_wr(uint16_t a, uint8_t v) {
     case 0x9400 >> 10:
         vic20_color_ram[a & 0x3ff] = v & 0x0f;
         break;
+    case 0x9c00 >> 10:
+        if (mega_rom && mega_write(a, v)) vic20_reset(true);
+        break;
     }
 }
 
@@ -112,6 +117,15 @@ void vic20_trace(const m6502_t *c);
 #define SCHED_DONE(d) ((void)(d), m6502_done(&vic20_cpu))
 #include "sched/sched.c"
 
+void vic20_map(int p, int n, const uint8_t *rd, uint8_t *wr) {
+    for (int i = 0; i < n; i++) {
+        s_rd[p + i] = rd ? rd + (i << 8) : NULL;
+        s_wr[p + i] = wr ? wr + (i << 8) : NULL;
+        // (the VIC sees $0400-$0FFF at its $2400)
+        if (p + i < 0x10 && !((p + i) & 3)) vic.page[8 + ((p + i) >> 2)] = rd ? rd + (i << 8) : s_zero;
+    }
+}
+
 static void map_pages(void) {
     for (int p = 0; p < 256; p++) {
         s_rd[p] = NULL;
@@ -138,6 +152,7 @@ static void map_pages(void) {
     for (int p = 9; p < 12; p++) vic.page[p] = vic20_ram3k ? &vic20_ram3k_mem[(p - 9) << 10] : s_zero;
     for (int p = 12; p < 16; p++) vic.page[p] = &vic20_ram[0x400 + ((p - 12) << 10)];
     vic.color = vic20_color_ram;
+    if (mega_rom) mega_map();
 }
 
 // ---- the VIAs' ports ----------------------------------------------------------------------
@@ -199,6 +214,28 @@ static void screen_config(sched_screen_t *s) {
     s->vblank_period = SCHED_USEC(2500);
 }
 
+// ---- the resets ---------------------------------------------------------------------------
+// MAME's: every device's, then machine_reset's
+static void reset_all(void) {
+    for (int pass = 0; pass < 2; pass++) {
+        sched_reset_cpu(0);
+        m6502_reset(&vic20_cpu);
+        via_reset(&vic20_via1);
+        via_reset(&vic20_via2);
+        vic_reset();
+    }
+}
+
+static void do_reset(int soft) {
+    if (mega_rom) {
+        mega_reset(soft);
+        mega_map();
+    }
+    reset_all();
+}
+
+void vic20_reset(bool soft) { sched_synchronize(do_reset, soft); }
+
 // ---- power on -----------------------------------------------------------------------------
 void vic20_power_on(void) {
     sched_init();
@@ -216,6 +253,7 @@ void vic20_power_on(void) {
     if (vic20_ram3k) memset(vic20_ram3k_mem, 0, sizeof vic20_ram3k_mem);
     for (int b = 0; b < VIC20_BLKS; b++)
         if (vic20_blk_kind[b] == VIC20_RAM) memset(vic20_blk[b], 0, sizeof vic20_blk[b]);
+    if (mega_rom) mega_power_on();
     s_key_row = s_key_col = 0xff;
     s_iec_clk = s_iec_data = 1;
     map_pages();
@@ -241,13 +279,7 @@ void vic20_power_on(void) {
     via_write_cb1(&vic20_via1, 1);
     via_write_cb2(&vic20_via1, 1);
     // the resets, then machine_reset's
-    for (int pass = 0; pass < 2; pass++) {
-        sched_reset_cpu(0);
-        m6502_reset(&vic20_cpu);
-        via_reset(&vic20_via1);
-        via_reset(&vic20_via2);
-        vic_reset();
-    }
+    reset_all();
     via_write_ca1(&vic20_via1, 1);                  // RESTORE up
     vic20_frame = 0;
     memset(vic_bitmap, vic_pen[0], sizeof vic_bitmap);

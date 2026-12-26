@@ -393,6 +393,35 @@ for name, data in (("one.60", lo + hi), ("lo.prg", b"\0\x60" + lo), ("hi.prg", b
         echo "vic20-parts"; echo "  (left out: VIC20_BIOS isn't a file)"
     fi
 fi
+# a Mega-Cart ROM of our own: its menu, its banks and RAM, the reset button (both fires and 0), and the
+# battery RAM saved, the last change on the way out: the .sav has the third start, on a card without it and with it
+if wanted vic20-mega; then
+    if [ -f "${VIC20_BIOS:-}" ]; then
+        python3 -I "$kit/test/vic20/megamini.py" "$out/mini.rom"
+        dd if=/dev/zero of="$out/big.rom" bs=1048576 count=2 2>/dev/null
+        card "MS-DOS FAT32:MBRSPUD:mega" "$VIC20_BIOS=/BIOS/VIC20.ZIP" "$out/mini.rom=/VIC-20/Mini.rom" "$out/big.rom=/VIC-20/Big.rom"
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-mega.cdr PC_OPEN="/VIC-20/Mini.rom" PC_END=12000 \
+            PC_SCRIPT="5500:snap=menu 6000:joy=fire 6200:joy= 8500:snap=banks 9000:joy=fire+fire2 9100:key=0 9300:key= 9400:joy= 11800:snap=again" \
+            run vic20-mega "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L[^!]*"$' 'back to the menu'
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-mega.cdr PC_OPEN="/VIC-20/Mini.rom" PC_END=8500 PC_SCRIPT="6000:joy=fire 6200:joy=" \
+            run vic20-mega-2 "$kit/src" $vic20_build 'note "VIC20 [56][0-9]/s 0L[^!]*"$' 'back to the menu'
+        cmp -s "$out/vic20-mega/banks.png" "$out/vic20-mega-2/screen.png" || { echo "  FAIL: the second start isn't like the first"; status=1; }
+        python3 -I -c 'import sys
+d = open(sys.argv[1], "rb").read()
+sys.exit(0 if b"PARROT\3" in d and b"PARROT\4" not in d else "  FAIL: the battery RAM on the card has not counted three starts")' "$out/card-mega.cdr" || status=1
+        card_fsck mega FAT32
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-mega.cdr PC_OPEN="/VIC-20/Big.rom" PC_END=2500 \
+            run vic20-mega-not "$kit/src" $vic20_build 'note "VIC-20: the file is too big"' 'back to the menu'
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-mega.cdr PC_OPEN="/VIC-20/Mini.rom" PC_NO_PSRAM=1 PC_END=2500 \
+            run vic20-mega-nopsram "$kit/src" $vic20_build "note \"VIC-20: the PSRAM didn't answer\"" 'back to the menu'
+    else
+        echo "vic20-mega"; echo "  (left out: VIC20_BIOS isn't a file)"
+    fi
+fi
 if wanted vic20-game; then
     if [ -f "${VIC20_BIOS:-}" ] && [ -f "${VIC20_GAME:-}" ]; then
         card "MS-DOS FAT32:MBRSPUD:fat32" "$VIC20_BIOS=/BIOS/VIC20.ZIP" "$VIC20_GAME=/VIC-20/GAME.ZIP"

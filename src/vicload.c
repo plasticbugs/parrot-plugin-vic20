@@ -11,7 +11,7 @@
 #include "swzip.h"
 #include "vic20.h"
 
-uint8_t vicload_prg[VICLOAD_SCRATCH];
+uint8_t *vicload_prg;
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -25,6 +25,12 @@ static void ext_of(const char *name, size_t n, char *ext, size_t max) {
     if (dot < n)
         for (size_t i = dot + 1; i < n && k + 1 < max; i++) ext[k++] = (char)lower(name[i]);
     ext[k] = 0;
+}
+
+bool vicload_unpacks(const char *name) {
+    char ext[8];
+    ext_of(name, strlen(name), ext, sizeof ext);
+    return !strcmp(ext, "zip") || !strcmp(ext, "prg");
 }
 
 static bool starts_cart(const uint8_t *p, uint32_t n) {

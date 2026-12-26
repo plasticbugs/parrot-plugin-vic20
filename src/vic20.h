@@ -48,6 +48,12 @@ extern via_t vic20_via1, vic20_via2;
 extern uint32_t vic20_frame;            // frames run (VBLANKs)
 
 void vic20_power_on(void);
+// The reset button (and the Mega-Cart's own reset, soft): the CPU and the
+// chips start again at the next instruction, and the RAM stays as it is.
+void vic20_reset(bool soft);
+// n pages of 256 bytes from page p: read from rd and written to wr (NULL:
+// nothing there). For a cartridge that changes the map (megacart.c).
+void vic20_map(int p, int n, const uint8_t *rd, uint8_t *wr);
 // to the next VBLANK's start (MAME's frame_done)
 void vic20_run_frame(void);
 // RESTORE: VIA 1's CA1 (0 down)

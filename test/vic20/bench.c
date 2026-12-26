@@ -19,6 +19,13 @@
 // last list, so any list over its 16.77 ms is run again: count those with
 // --each. armcount's "late" lets the SDK hold one more list, as 0.1.0 did.
 //
+// A game from the Mega-Cart, its ROM in the PSRAM as on the cart: -DBENCH_MEGA
+// and src/megacart.c for the build, then
+//       --load 0x11000000=MEGACART.rom --load bench_game=item.txt --from 1200
+// where item.txt says which item: C or T (the cartridges, the tapes) and
+// its number in the list, from 0 (megarun -list has them): "C153". It has
+// started by list 1200, and play.script begins there.
+//
 // On the Mac (tools/armcount/host.sh, the same files), BENCH_DATA=vic20.zip
 // and BENCH_GAME=game.zip: it prints the lists' time on this computer and
 // the most bands one picture changed, to find the busiest games to count.
@@ -31,6 +38,10 @@
 
 #include "arcade/arcroms.h"
 #include "benchclock.h"
+#ifdef BENCH_MEGA
+#include "cvpsram.h"
+#include "megacart.h"
+#endif
 #include "nescv/nescv.h"
 #include "vic20.h"
 #include "vicload.h"
@@ -67,12 +78,33 @@ static void inputs(uint32_t n) {
     vic20_joy = j;
 }
 
+#ifdef BENCH_MEGA
+// works the menu, by list
+static void menu(uint32_t n) {
+    uint8_t j = 0xff;
+    memset(vic20_keys, 0xff, sizeof vic20_keys);
+    const uint32_t item = (bench_game[1] - '0') * 100u + (bench_game[2] - '0') * 10u + (bench_game[3] - '0');
+    const uint32_t page = item / 19, down = item % 19;
+    if (bench_game[0] == 'T' && n >= 180 && n < 185) j &= ~0x02;
+    if (n >= 210 && n < 216) j &= ~0x20;
+    if (n >= 300 && n < 300 + 50 * page && (n - 300) % 50 < 6) vic20_keys[7] &= (uint8_t)~0x80;    // F7
+    if (n >= 800 && n < 800 + 16 * down && (n - 800) % 16 < 5) j &= ~0x02;
+    if ((n >= 1110 && n < 1116) || (n >= 1190 && n < 1196)) j &= ~0x20;
+    vic20_joy = j;
+}
+#endif
+
 static uint32_t clock_us(void) { return bench_us(); }
 
 static void bench_list(void) {
     const uint32_t t = bench_us();
     lists++;
+#ifdef BENCH_MEGA
+    if (lists < 1200) menu(lists);
+    else inputs(lists - 1200);
+#else
     inputs(lists);
+#endif
     vic20_run_frame();
     if (vic20_frame == VICLOAD_TYPE_FRAME && (load.prg || load.type[0])) vicload_inject(&load);
     if (vicpic_send(&pic, &enc, clock_us, t + 12000)) {   // (src/main.c's PICTURE_US)
@@ -127,7 +159,18 @@ int main(void) {
                          {"901460-03", 0x1000, 0x83e032a6, vic20_charom}};
     static uint8_t buf[0x6000];
     arc_roms_take_mem(bench_bios, arc_zip_size(bench_bios, sizeof bench_bios), roms, 3, 0, buf, sizeof buf);
+#ifdef BENCH_MEGA
+    mega_rom = CVPSRAM_CACHED;
+    const uint32_t size = 0;
+#else
     const uint32_t size = arc_zip_size(bench_game, sizeof bench_game);
+#endif
+#ifdef BENCH_HOST
+    static uint8_t prg[VICLOAD_SCRATCH];
+    vicload_prg = prg;
+#else
+    vicload_prg = (uint8_t *)0x11000000 + 0x7f0000;     // the PSRAM, as src/main.c has it
+#endif
     if (size) vicload("game.zip", bench_game, size, vicload_prg, VICLOAD_SCRATCH, false, &load);
     nescv_init(&enc);
     vicpic_init(&pic);

@@ -15,6 +15,9 @@
 // card's /BIOS folder, or the plugin's /VIC-20, found by size and CRC-32:
 // loose ROMs, MAME's vic20.zip or No-Intro's BIOS zip.
 //
+// A Mega-Cart's ROM (megacart.h), a 2 MB .rom, goes to the PSRAM
+// and is read from there. Its battery RAM is saved beside it (megasave.h).
+//
 // The note, left for the menu when RESET goes back: pictures a second, the
 // lists the console ran again (late), the slowest frame's work lately, and
 // the bus loop's refused addresses, as the arcade plugins have it; and P
@@ -33,7 +36,11 @@
 #include "cvusb.h"
 #include "font8.h"
 #include "gbkernel.h"
+#include "cvpsram.h"
 #include "handoff.h"
+#include "hardware/xip_cache.h"
+#include "megacart.h"
+#include "megasave.h"
 #include "nescv/nescv.h"
 #include "vic20.h"
 #include "vicload.h"
@@ -73,6 +80,39 @@ static void text_band(int r, uint8_t fg, uint8_t bg) {
         }
 }
 
+// The page on the TV: page_new() when its text has changed, page_task() often
+static struct {
+    bool drawn, pending;
+    size_t len;
+    uint32_t seen;
+} shown;
+
+static void page_new(void) {
+    tick();
+    shown.drawn = shown.pending = false;
+    shown.seen = cvf_frames();
+}
+
+// true once a TV frame
+static bool page_task(void) {
+    static const uint8_t quiet[] = {0x9f, 0xbf, 0xdf, 0xff};
+    cvf_task(time_us_32());
+    if (shown.pending && cvf_publish(list, shown.len)) shown.pending = false;
+    if (shown.pending || cvf_frames() == shown.seen) return false;
+    shown.seen = cvf_frames();
+    if (!shown.drawn && nescv_wants_picture(&enc)) {
+        for (int r = 0; r < 24; r++) {
+            text_band(r, 15, 4);
+            nescv_band(&enc, r, band, 256, NULL);
+        }
+        nescv_band_done(&enc, 1, 4);
+        shown.drawn = true;
+    }
+    shown.len = nescv_tv_frame(&enc, quiet, sizeof quiet, list);
+    shown.pending = true;
+    return true;
+}
+
 // Shows the page's lines (NULL ends them) and the note, and waits for RESET,
 // or, if go says what it does, a fire button
 static void show(const char *note, const char *const *lines, const char *go) {
@@ -81,29 +121,14 @@ static void show(const char *note, const char *const *lines, const char *go) {
     for (int i = 0; lines[i] && i < 18; i++) snprintf(page[3 + i], sizeof page[0], "%s", lines[i]);
     if (go) snprintf(page[21], sizeof page[0], "FIRE:  %s", go);
     snprintf(page[22], sizeof page[0], "RESET: BACK TO THE MENU");
-    static const uint8_t quiet[] = {0x9f, 0xbf, 0xdf, 0xff};
-    bool shown = false, pending = false, up = false;    // (up: no fire button held from the menu)
-    size_t len = 0;
-    uint32_t seen = cvf_frames();
+    page_new();
+    bool up = false;                    // no fire button held from the menu
     for (;;) {
-        cvf_task(time_us_32());
-        if (pending && cvf_publish(list, len)) pending = false;
-        if (pending || cvf_frames() == seen) continue;
-        seen = cvf_frames();
-        if (!shown && nescv_wants_picture(&enc)) {
-            for (int r = 0; r < 24; r++) {
-                text_band(r, 15, 4);
-                nescv_band(&enc, r, band, 256, NULL);
-            }
-            nescv_band_done(&enc, 1, 4);
-            shown = true;
-        }
+        if (!page_task()) continue;
         uint8_t joy, fire, key;
         cvf_input(&joy, &fire, &key);
         if (!(~fire & 3)) up = true;
-        else if (go && shown && up) return;
-        len = nescv_tv_frame(&enc, quiet, sizeof quiet, list);
-        pending = true;
+        else if (go && shown.drawn && up) return;
     }
 }
 
@@ -128,6 +153,47 @@ static void read_file(uint8_t *buf, uint32_t size) {
     }
 }
 
+// ---- the PSRAM: a program and a zip's entries as they unpack, and a Mega-Cart ----
+// (a Mega-Cart's ROM at 0)
+#define SCRATCH_AT 0x7f0000u            // vicload_prg, or a Mega-Cart's saves (megasave.h)
+_Static_assert(VICLOAD_SCRATCH <= CVPSRAM_SIZE - SCRATCH_AT && MSV_ROOM <= CVPSRAM_SIZE - SCRATCH_AT, "the PSRAM's end");
+static void psram_start(void) {
+    if (!cvpsram_init()) {
+        static const char *const l[] = {"THE CART'S PSRAM DIDN'T ANSWER.", "THIS FILE NEEDS IT.", NULL};
+        stop("VIC-20: the PSRAM didn't answer", l);
+    }
+    vicload_prg = CVPSRAM_CACHED + SCRATCH_AT;
+}
+
+static void read_mega(uint64_t size, bool zip) {
+    static uint32_t sec[128];
+    // look before reading it all
+    const uint32_t menu = size == MEGA_ROM_SIZE ? fs_lba(&fs, MEGA_MENU_AT / 512) : 0;
+    if (!menu || !cvsd_read(menu, (uint8_t *)sec) || !mega_is((uint32_t)size, (const uint8_t *)sec)) {
+        static const char *const l[] = {"THE FILE IS TOO BIG FOR A", "VIC-20 CARTRIDGE OR PROGRAM.", NULL};
+        // (a Mega-Cart's takes over 3 seconds to unpack, with RESET dead meanwhile)
+        static const char *const z[] = {"THE ZIP IS TOO BIG FOR A", "VIC-20 CARTRIDGE OR PROGRAM.", "",
+                                        "IF IT'S A MEGA-CART, UNZIP IT", "AND PUT ITS .ROM ON THE CARD.", NULL};
+        stop("VIC-20: the file is too big", zip ? z : l);
+    }
+    psram_start();
+    memset(page, 0, sizeof page);
+    snprintf(page[11], sizeof page[0], "     LOADING THE MEGA-CART");
+    page_new();
+    volatile uint32_t *d = CVPSRAM_UNCACHED;
+    for (uint32_t at = 0; at < MEGA_ROM_SIZE; at += 512) {
+        const uint32_t lba = fs_lba(&fs, at / 512);
+        if (!lba || !cvsd_read(lba, (uint8_t *)sec)) {
+            static const char *const l[] = {"THE CARD DIDN'T READ.", NULL};
+            stop("VIC-20: the card didn't read", l);
+        }
+        for (int i = 0; i < 128; i++) *d++ = sec[i];
+        (void)page_task();
+    }
+    xip_cache_invalidate_all();
+    mega_rom = CVPSRAM_CACHED;
+}
+
 // The file the menu opened the plugin with, into buf: its size, or 0 for
 // none (started from the Plugins page: the VIC-20 starts with BASIC)
 static uint32_t read_game(uint8_t *buf, uint32_t max, const char **name) {
@@ -149,8 +215,9 @@ static uint32_t read_game(uint8_t *buf, uint32_t max, const char **name) {
         stop(r == FS_EIO ? "VIC-20: the card didn't start" : "VIC-20: the file won't open", l);
     }
     if (file.size > max) {
-        static const char *const l[] = {"THE FILE IS TOO BIG FOR A", "VIC-20 CARTRIDGE OR PROGRAM.", NULL};
-        stop("VIC-20: the file is too big", l);
+        const char *const dot = strrchr(*name, '.');
+        read_mega(file.size, dot && (dot[1] | 32) == 'z');
+        return 0;
     }
     read_file(buf, file.size);
     return file.size;
@@ -269,6 +336,7 @@ static const vkey_t keypad[12] = {
 // CLR/HOME, Insert INST, Backspace and Delete DEL, ` and \ its left arrow
 // and pound, Page Up RESTORE.
 #define USAGE_RESTORE 0x4b
+#define USAGE_F12 0x45
 static vkey_t usb_key(uint8_t u, bool shifted) {
     static const uint8_t letters[26] = {K_A, K_B, K_C, K_D, K_E, K_F, K_G, K_H, K_I, K_J, K_K, K_L, K_M,
                                         K_N, K_O, K_P, K_Q, K_R, K_S, K_T, K_U, K_V, K_W, K_X, K_Y, K_Z};
@@ -405,6 +473,28 @@ static uint8_t paddle_controls(bool on) {
 static void controls(void) {
     cvin_update(&in);
     const uint8_t h = in.held;
+    // the Mega-Cart's reset button, back to its menu: both fire buttons held
+    // and 0 pressed, both and Select on a USB pad, F12 on a USB keyboard
+    gamepad_t p;
+    const bool pad = cvusb_pad(in.pad, &p);
+    if (mega_rom) {
+        const bool fires = (h & (CVIN_FIRE_L | CVIN_FIRE_R)) == (CVIN_FIRE_L | CVIN_FIRE_R);
+        const bool r = is_held(USAGE_F12) || (fires && (in.key == 0 || (pad && (p.buttons & GP_MINUS))));
+        static bool was, wait;          // (wait: all of it let go before the menu gets a button)
+        if (r && !was) {
+            vic20_reset(false);
+            wait = true;
+        }
+        was = r;
+        if (wait) {
+            if (r || h || in.key >= 0) {
+                vic20_joy = 0xff;
+                memset(vic20_keys, 0xff, sizeof vic20_keys);
+                return;
+            }
+            wait = false;
+        }
+    }
     // both fire buttons held and # pressed: the stick or the paddles, by hand
     static bool combo;
     const bool both = (h & (CVIN_FIRE_L | CVIN_FIRE_R)) == (CVIN_FIRE_L | CVIN_FIRE_R);
@@ -441,12 +531,19 @@ static void controls(void) {
         if (v.shift != AS_HELD) force = v.shift;
     }
     if (in.key >= 0 && !combo) {
-        press(m, keypad[in.key].key);
-        if (keypad[in.key].shift != AS_HELD) force = keypad[in.key].shift;
+        vkey_t v = keypad[in.key];
+        // in the Mega-Cart's menu 5-8 are F2, F4, F6 and F8, 9 the Commodore key (a favourite) and 0 the left
+        // arrow (back): it has no use for the digits, Y and N
+        if (mega_menu()) {
+            if (in.key >= 5 && in.key <= 8) v = (vkey_t){keypad[in.key - 4].key, SHIFT};
+            else if (in.key == 9) v = (vkey_t){K_CBM, AS_HELD};
+            else if (in.key == 0) v = (vkey_t){K_LARROW, AS_HELD};
+        }
+        press(m, v.key);
+        if (v.shift != AS_HELD) force = v.shift;
     }
     // a pad's Start, Select and shoulders: F1, F3, F5, F7
-    gamepad_t p;
-    if (cvusb_pad(in.pad, &p)) {
+    if (pad) {
         if (p.buttons & GP_PLUS) press(m, K_F1);
         if (p.buttons & GP_MINUS) press(m, K_F3);
         if (p.buttons & GP_L) press(m, K_F5);
@@ -486,6 +583,7 @@ int main(void) {
     const uint32_t size = read_game(scratch, sizeof vic_bitmap, &name);
     memset(&load, 0, sizeof load);
     if (size && !(vicload_is_part(name, scratch, size) && read_parts(scratch, name, size))) {
+        if (vicload_unpacks(name)) psram_start();
         vicload(name, scratch, size, vicload_prg, VICLOAD_SCRATCH, false, &load);
         if (load.error) {
             const char *const l[] = {load.error, load.why[0] ? "" : NULL, load.why[0], load.why[1], load.why[2], NULL};
@@ -493,6 +591,10 @@ int main(void) {
             snprintf(note, sizeof note, "VIC-20: %s", load.error);
             stop(note, l);
         }
+    }
+    if (mega_rom) {
+        msv_start(&fs, cvf_launch(), vicload_prg, tick);
+        cvf_on_exit(msv_exit);
     }
     read_bios(scratch, sizeof vic_bitmap);
     cvusb_start();
@@ -502,6 +604,7 @@ int main(void) {
     size_t len = 0;
     // (seen one behind: the first list is made now, for the next frame)
     uint32_t seen = cvf_frames() - 1, second = time_us_32(), pics = 0, slowest = 0;
+    uint32_t t_frame = 0;               // when the last one started
     for (;;) {
         const uint32_t t = time_us_32();
         cvf_task(t);
@@ -515,15 +618,17 @@ int main(void) {
                 arc_late_start(&late, cvf_frames(), cvf_waiting());
                 counting = true;
             }
+            if (mega_rom) msv_frame(t_frame);
         }
         if (t - second >= 1000000) {
             second += 1000000;
             uint32_t unsel, early, unhdr;
             cvf_bus_counts(&unsel, &early, &unhdr);
             static char note[80];               // (cvf_note keeps 32: cut there, so GCC sees no truncation)
-            snprintf(note, sizeof note, "VIC20 %lu/s %luL %lu.%lums s%lu h%lu%s", (unsigned long)pics,
+            snprintf(note, sizeof note, "VIC20 %lu/s %luL %lu.%lums s%lu h%lu%s%s%s", (unsigned long)pics,
                      (unsigned long)(counting ? arc_late(&late, cvf_frames(), cvf_waiting()) : 0), (unsigned long)(slowest / 1000),
-                     (unsigned long)(slowest / 100 % 10), (unsigned long)unsel, (unsigned long)unhdr, paddles ? " P" : "");
+                     (unsigned long)(slowest / 100 % 10), (unsigned long)unsel, (unsigned long)unhdr, paddles ? " P" : "", mega_rom && msv_why()[0] ? " !" : "",
+                     mega_rom ? msv_why() : "");
             note[32] = 0;
             cvf_note(note);
             pics = 0;
@@ -536,6 +641,7 @@ int main(void) {
         // (0.1.0's did). Now a list that misses its frame is run again, once.
         if (pending || cvf_waiting() || cvf_frames() == seen) continue;
         seen = cvf_frames();
+        t_frame = t;
         // a TV frame has begun: a VIC-20 frame, and the list for the next
         uint8_t joy, fire, key;
         cvf_input(&joy, &fire, &key);

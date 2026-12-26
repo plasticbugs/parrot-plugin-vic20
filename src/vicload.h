@@ -55,7 +55,9 @@ typedef struct {
 } vicload_t;
 
 // (also the scratch a zip's entry can unpack into: vicload(..., vicload_prg, VICLOAD_SCRATCH, ...))
-extern uint8_t vicload_prg[VICLOAD_SCRATCH];
+// VICLOAD_SCRATCH bytes, aligned for words, set before a .prg or a .zip is
+// loaded: on the cart, in the PSRAM (no other file needs it)
+extern uint8_t *vicload_prg;
 
 // Clears the expansion port (no cartridge, no RAM), then puts the file in.
 // name: the file's name (a zip's entries' names say where theirs go).
@@ -64,6 +66,8 @@ extern uint8_t vicload_prg[VICLOAD_SCRATCH];
 // instead of seeing it again as the hardware does.
 void vicload(const char *name, const uint8_t *file, uint32_t size, uint8_t *scratch, uint32_t scratch_max,
              bool mame_fill, vicload_t *out);
+// Does a file of this name need vicload_prg? (.prg, .zip)
+bool vicload_unpacks(const char *name);
 // ---- a cartridge in more than one file: main.c looks through the folder ----
 typedef struct {
     const char *name;

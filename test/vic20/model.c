@@ -25,6 +25,7 @@
 
 #include "arcade/arcroms.h"
 #include "mame_compare.h"
+#include "megacart.h"
 #include "vic20.h"
 #include "vicload.h"
 #include "vicpad.h"
@@ -158,7 +159,8 @@ int main(int argc, char **argv) {
     }
     vicload_t v;
     memset(&v, 0, sizeof v);
-    static uint8_t buf[0x10000];
+    static uint8_t buf[0x10000], prg[VICLOAD_SCRATCH];
+    vicload_prg = prg;
     if (cart) {
         uint32_t n;
         uint8_t *p = slurp(cart, &n);
@@ -166,13 +168,14 @@ int main(int argc, char **argv) {
             perror(cart);
             return 2;
         }
-        const int parts = load_parts(cart, p, n, mame_fill != 0, &v);
+        if (mega_is(n, n == MEGA_ROM_SIZE ? p + 0x1fe000 : NULL)) mega_rom = p;
+        const int parts = mega_rom ? 1 : load_parts(cart, p, n, mame_fill != 0, &v);
         if (parts < 0) v.error = "WHICH OTHER HALF?";
         else if (!parts) {
             const char *slash = strrchr(cart, '/');
             vicload(slash ? slash + 1 : cart, p, n, vicload_prg, VICLOAD_SCRATCH, mame_fill != 0, &v);
         }
-        free(p);
+        if (!mega_rom) free(p);
         if (v.error) {
             fprintf(blocks ? stdout : stderr, "model: %s: %s%s%s%s%s%s%s\n", cart, v.error, v.why[0] ? " / " : "", v.why[0] ? v.why[0] : "",
                     v.why[1] ? " " : "", v.why[1] ? v.why[1] : "", v.why[2] ? " " : "", v.why[2] ? v.why[2] : "");
@@ -241,6 +244,7 @@ int main(int argc, char **argv) {
             else if (!strcmp(e->name, "PADB")) vic20_joy = (uint8_t)~mc_apply((uint8_t)~vic20_joy, 0x0c, e->value);
             else if (!strncmp(e->name, ":COL", 4) && e->name[4] >= '0' && e->name[4] <= '7')
                 vic20_keys[e->name[4] - '0'] = (uint8_t)~e->value;
+            else if (!strcmp(e->name, "RESET")) vic20_reset(false);     // (the Mega-Cart's reset button)
             else if (!strcmp(e->name, ":RESTORE")) vic20_restore(e->value & 1);
         }
         if (do_auto && !v.stick_first) {
