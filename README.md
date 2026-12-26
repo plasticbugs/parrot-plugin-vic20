@@ -16,6 +16,15 @@ Commodore VIC-20 cartridges and programs on the ColecoVision. Started from the P
 - A USB keyboard: the VIC-20's keyboard, with the symbols where a US keyboard prints them. Esc is RUN/STOP, Page Up RESTORE, Tab CTRL, Alt or Command the Commodore key, Home CLR/HOME, Insert INST, the arrows the cursor keys, F1 to F8 the function keys
 - RESET, or both fire buttons and \* held for 2 seconds (Select and Start on a USB pad): back to the cart's menu
 
+## Mega-Cart
+
+- The Mega-Cart is a cartridge of about 250 games and programs with a menu, made by the Denial community. Put its ROM on the card in `/VIC-20` as a `.rom` file of 2,097,152 bytes, not in a zip, and open it. It takes about 2 seconds to load.
+- Both fire buttons held and 0 pressed (B, A and Select on a USB pad, F12 on a USB keyboard): the Mega-Cart's reset button. It goes back to the Mega-Cart's menu from any game.
+- In its menu, the stick moves and fire picks. Keypad 1 is help, 2 the filter, 3 and 4 the page before and after. 5 to 8 are F2 (the extras), F4 (the music), F6 and F8 (the first and last page). 9 marks a favorite and 0 goes back.
+- Its battery RAM, with your favorites and the music setting, is saved by itself in a `.sav` file beside the ROM, with the same 8 KB as VICE's. It's written a second or two after a change. `Saves.jnl` in `/VIC-20` keeps a save whole if the power goes off during it.
+- Some of its games ask for a key the keypad doesn't have, like P to start Jelly Monsters. Those need a USB keyboard.
+- Its disk programs start, but there's no drive for them. Easyload+ says DEVICE NOT PRESENT. The Munakois demo in the extras is for a PAL VIC-20 and shows only a green screen.
+
 ## Paddles
 
 - A game that reads the paddles all the time gets them by itself: Pinball Spectacular, Sea Wolf, Super Smash, Clowns (Paddle), The Dancing Bear and Skibbereen. Omega Race and Star Post can be played either way, and start with the joystick.
@@ -26,7 +35,7 @@ Commodore VIC-20 cartridges and programs on the ColecoVision. Started from the P
 ## What it needs
 
 - The VIC-20's BIOS in `/BIOS` on the card: MAME's `vic20.zip`, No-Intro's `[BIOS] Commodore VIC-20 (USA).zip`, or the three ROMs, BASIC (901486-01), the NTSC KERNAL (901486-06) and the characters (901460-03). It knows them by what's in them, so their names don't matter.
-- Games go in `/VIC-20`. It opens No-Intro's zips and the `.a0`, `.b0`, `.20`, `.40`, `.60` and `.70` cartridge files, named for where they go, and `.prg` programs.
+- Games go in `/VIC-20`. It opens No-Intro's zips and the `.a0`, `.b0`, `.20`, `.40` and `.60` cartridge files, named for where they go, `.rom` cartridges for $A000, and `.prg` programs. A `.70` file loads with the `.60` or `.a0` file it belongs to.
 - A 16K cartridge can be one file or two. Two files, like `Moon Patrol-6000.prg` and `Moon Patrol-a000.prg`, or `NAME.60` and `NAME.a0`, go in the same folder with the same name except for the address. Open either one and both load. If the other half isn't there, the screen says which file it needs. A fire button starts the file by itself, for a program like `Vicmon-6000.prg`.
 - A 16K file has to be named `.20`, `.40` or `.60` for where its first half goes, or be a `.prg` with its load address. A 16K `.a0`, `.bin` or `.rom` file doesn't say where it goes, so it won't load.
 - A program that loads below $2000 is put in memory once the VIC-20 has started and RUN is typed for it, with 3K or 24K of RAM added if its address asks for it. For a cartridge with "(SYS nnnnn)" in its name, the SYS is typed, and for the five Scott Adams adventures whatever their names are.
@@ -45,6 +54,7 @@ Commodore VIC-20 cartridges and programs on the ColecoVision. Started from the P
 ## Credits
 
 - The VIC-20 follows MAME 0.288's vic20 driver: `vic20.cpp` by Curt Coder, the 6560 VIC by Peter Trauner, the 6522 VIA by Peter Trauner and Mathis Rosenhauer, the 6502 by Olivier Galibert and the scheduler by Aaron Giles, BSD 3-Clause: <https://github.com/mamedev/mame>
+- The Mega-Cart follows MAME's `megacart.cpp` by Curt Coder, BSD 3-Clause.
 - The picture encoder, lib/nescv, from the Parrot Cart NES plugin, by the Parrot Cart contributors, LGPL 2.1: <https://github.com/plasticbugs/parrot-plugin-nes>
 - The colours are from VICE's palette, as MAME has it.
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
@@ -80,5 +90,11 @@ The VIC-20 itself (`src/vic20.c`, `via6522.c`, `vic6560.c`) is checked against M
 - `sim/vic20.sh --card CARD --open /VIC-20/GAME.zip` plays it in the simulator.
 
 `test/vic20/layouts.py build-mac/vic20model [GAME.zip...]` checks where each kind of cartridge file goes, with files it makes up. It cuts up your own 16K games the same ways if you give it any.
+
+The Mega-Cart's ROM isn't in the repository either. With your own:
+
+- `test/vic20/megarun.c` starts every item of its menus in the model and says which run (the commands are in the file).
+- `test/vic20/megacmp.sh OUT FRAMES SCRIPT...` compares items with MAME 0.288, with the banks done by `test/vic20/megacart.lua`, as 0.288 has no ROM in its Mega-Cart. `test/vic20/megascript.py` makes the input scripts.
+- `test/run.sh vic20-mega` needs only the BIOS. It runs a small Mega-Cart ROM of our own, `test/vic20/megamini.py`.
 
 The plugin itself runs on the kit's models of the console and the card with `test/run.sh --plugin`. The BIOS isn't in the repository, so give it and a game of yours: `VIC20_BIOS=vic20.zip VIC20_GAME=game.zip test/run.sh --plugin`, and `VIC20_PADDLES=pinball.zip` (Pinball Spectacular) for the paddles. Without them only the run with no BIOS on the card and `layouts.py` are made. `sim/test.sh` takes the same two.

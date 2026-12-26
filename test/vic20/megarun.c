@@ -6,6 +6,12 @@
 //
 //   megarun -bios vic20.zip -rom MEGACART.rom [-frames 1800] [-pix DIR] [-only TEXT] [-list]
 //
+// To build it, from the repository's folder after test/vic20/mk.sh:
+//
+//   cc -O2 -std=c11 -DMEGA_TEST -DARC_ROMS_NO_CARD -Isrc -Ilib -Isdk/firmware/revc/sdk -Itools/mame-compare
+//      test/vic20/megarun.c src/vic20.c src/via6522.c src/vic6560.c src/megacart.c lib/arcade/arcroms.c
+//      sdk/firmware/revc/sdk/swzip.c -o build-mac/megarun
+//
 // It works the menu as a person does, with the joystick (each item from a
 // fork of the machine at its line in the list), starts the item, plays
 // play.script's way (fire, F1, the stick round), and prints a line for each:

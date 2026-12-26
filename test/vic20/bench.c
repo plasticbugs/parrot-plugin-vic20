@@ -7,7 +7,7 @@
 // zip and the game's zip come from armcount's --load; the joystick plays
 // test/vic20/play.script's way (F1, then the stick round and fire).
 //
-//   tools/armcount/build.sh /tmp/vic20bench.elf test/vic20/bench.c src/vic20.c src/vicload.c \
+//   tools/armcount/build.sh /tmp/vic20bench.elf test/vic20/bench.c src/vic20.c src/megacart.c src/vicload.c \
 //       src/vicsound.c src/vicpic.c lib/arcade/arcroms.c lib/scalen/scalen.c sdk/firmware/revc/sdk/swzip.c \
 //       --hot lib/nescv/nescv.c src/via6522.c src/vic6560.c src/vicview.c \
 //       -- -Os -Isrc -DNESCV_FAST_KEYS -DNESCV_MEMO_BITS=10 -DCVF_CTRL2
@@ -20,7 +20,7 @@
 // --each. armcount's "late" lets the SDK hold one more list, as 0.1.0 did.
 //
 // A game from the Mega-Cart, its ROM in the PSRAM as on the cart: -DBENCH_MEGA
-// and src/megacart.c for the build, then
+// for the build, then
 //       --load 0x11000000=MEGACART.rom --load bench_game=item.txt --from 1200
 // where item.txt says which item: C or T (the cartridges, the tapes) and
 // its number in the list, from 0 (megarun -list has them): "C153". It has

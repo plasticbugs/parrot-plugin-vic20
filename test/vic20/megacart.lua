@@ -28,6 +28,7 @@ local function reset(is_soft)
   machine:soft_reset()
 end
 
+local function blk5(a) return a >> 13 == 5 end
 local function read(a)
   local blk = a >> 13
   if a < 0x1000 or blk == 4 then return nven and nv[a & 0x1fff] or nil end
@@ -54,7 +55,7 @@ local function write(a, v)
       end
     end
   elseif oe and lo & 0x80 ~= 0 and hi & 0xc0 == 0xc0 then
-    ram[a & 0x7fff] = v
+    ram[blk5(a) and a & 0x1fff or a & 0x7fff] = v
   end
 end
 
